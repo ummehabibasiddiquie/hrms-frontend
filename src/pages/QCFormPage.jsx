@@ -93,6 +93,8 @@ const QCFormPage = () => {
   // Form state - errors selected for each record
   const [formRows, setFormRows] = useState([]);
   const [qcScore, setQcScore] = useState(0);
+  // True only when sample API succeeds with 0 file records (empty / no-data file).
+  const [isEmptyFile, setIsEmptyFile] = useState(false);
   
   // State for error selection - now stored per row ID to persist across pagination
   const [pendingSelections, setPendingSelections] = useState({}); // { rowId: { category, subcategories } }
@@ -216,6 +218,8 @@ const QCFormPage = () => {
 
       // Fetch sample data from tracker using Node API
       let sampleData = [];
+      let sampleLoadedOk = false;
+      setIsEmptyFile(false);
       
       if (trackerData.tracker_id && user?.user_id) {
         try {
@@ -246,12 +250,14 @@ const QCFormPage = () => {
           console.log('=== SAMPLE GENERATION RESPONSE END ===');
           
           if (sampleResponse.success && sampleResponse.data) {
+            sampleLoadedOk = true;
             sampleData = sampleResponse.data.sample_data || [];
             setAvailableRecords(sampleResponse.data.remaining_data || []);
             
             // Extract total_records, sample_size, and file_path from API response
             const apiTotalRecords = sampleResponse.data.total_records || 0;
             const apiSampleSize = sampleResponse.data.sample_size || 0;
+            setIsEmptyFile(apiTotalRecords === 0 && sampleData.length === 0);
             const apiSamplingPercentage = Number(sampleResponse.data.sampling_percentage);
             const apiObjectCount =
               sampleResponse.data.object_count != null && sampleResponse.data.object_count !== ""
@@ -313,10 +319,12 @@ const QCFormPage = () => {
             console.log('[QCFormPage] ===== STATE VALUES END =====');
           } else {
             console.warn('[QCFormPage] No sample data returned');
+            setIsEmptyFile(false);
           }
         } catch (sampleError) {
           console.error('[QCFormPage] Error generating sample:', sampleError);
           toast.error('Failed to generate sample data');
+          setIsEmptyFile(false);
         }
       }
 
@@ -329,7 +337,12 @@ const QCFormPage = () => {
         errors: [] // Array of { categoryId, subcategoryId }
       }));
       setFormRows(initialRows);
-      calculateQCScore(initialRows, transformedAFD);
+      // Empty/no-data file → 100%. Do not treat a failed sample load as 100%.
+      if (sampleLoadedOk || initialRows.length > 0) {
+        calculateQCScore(initialRows, transformedAFD);
+      } else {
+        setQcScore(0);
+      }
 
     } catch (err) {
       console.error('[QCFormPage] Error fetching form data:', err);
@@ -404,10 +417,11 @@ const QCFormPage = () => {
     // Calculate score for each record
     const recordScores = rows.map(row => calculateRecordScore(row, afd));
     
-    // Calculate average of all record scores = Final QC Score
+    // Calculate average of all record scores = Final QC Score.
+    // Empty / no-data files have no rows to deduct against → 100%.
     const avgScore = recordScores.length > 0
       ? recordScores.reduce((sum, score) => sum + score, 0) / recordScores.length
-      : 0;
+      : 100;
     
     setQcScore(Number(avgScore.toFixed(2)));
   };
@@ -1597,7 +1611,12 @@ const QCFormPage = () => {
 
         <button
           onClick={handleRegularSubmit}
-          disabled={saving || formRows.length === 0 || qcScore < 100}
+          disabled={
+            saving ||
+            qcScore < 100 ||
+            // Same as before when there are sample rows. Empty/no-data files (confirmed by API) may Regular at 100%.
+            (formRows.length === 0 && !isEmptyFile)
+          }
           className="px-8 py-3 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 disabled:from-slate-400 disabled:to-slate-500 text-white font-bold rounded-xl transition-all shadow-md hover:shadow-lg flex items-center gap-2"
         >
           {saving && submissionType === 'regular' ? (
