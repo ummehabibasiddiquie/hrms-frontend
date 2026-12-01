@@ -456,33 +456,30 @@ const ProjectMonthlyReport = () => {
   // Create merged data: all projects with their report data for each visible month
   const getTableDataByMonth = () => {
     const defaultMonths = getDefaultRecentMonthYears(reportData.map((r) => r.month_year));
-    const visibleMonths = selectedMonthFilter === 'all'
-      ? defaultMonths
-      : [selectedMonthFilter];
+    const visibleMonths = selectedMonthFilter !== 'all'
+      ? [selectedMonthFilter]
+      : defaultMonths;
 
     const result = {};
 
-    visibleMonths.forEach(monthYear => {
-      result[monthYear] = projects.map(project => {
-        // Check if this specific project has data for this specific month
+    visibleMonths.forEach((monthYear) => {
+      result[monthYear] = projects.map((project) => {
         const existingReport = reportData.find(
-          r => r.project_id === project.project_id && r.month_year === monthYear
+          (r) => r.project_id === project.project_id && r.month_year === monthYear
         );
-        
+
         if (existingReport) {
           return existingReport;
-        } else {
-          // No data for this project-month combination
-          return {
-            project_id: project.project_id,
-            project_name: project.project_name,
-            month_year: monthYear,
-            isNew: true
-          };
         }
+        return {
+          project_id: project.project_id,
+          project_name: project.project_name,
+          month_year: monthYear,
+          isNew: true
+        };
       });
     });
-    
+
     return result;
   };
 
@@ -492,6 +489,44 @@ const ProjectMonthlyReport = () => {
       ...prev,
       [monthYear]: !prev[monthYear]
     }));
+  };
+
+  // Export to CSV function
+  const exportToCSV = (data, filename) => {
+    if (!data || data.length === 0) {
+      toast.error('No data to export');
+      return;
+    }
+
+    // Get headers from first object
+    const headers = Object.keys(data[0]);
+
+    // Convert data to CSV string
+    const csvContent = [
+      headers.join(','), // Header row
+      ...data.map(row => 
+        headers.map(header => {
+          const value = row[header];
+          // Escape commas and quotes in values
+          const stringValue = String(value || '');
+          if (stringValue.includes(',') || stringValue.includes('"')) {
+            return `"${stringValue.replace(/"/g, '""')}"`;
+          }
+          return stringValue;
+        }).join(',')
+      )
+    ].join('\n');
+
+    // Create and download CSV file
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.setAttribute('href', url);
+    link.setAttribute('download', filename);
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   // Export to Excel function for a specific month
@@ -614,7 +649,7 @@ const ProjectMonthlyReport = () => {
         <div className="space-y-4">
           {monthYears.map((monthYear) => {
             const isExpanded = expandedMonths[monthYear];
-            const monthData = groupedData[monthYear];
+            const monthData = groupedData[monthYear] || [];
             const filteredMonthData = monthData.filter(record => 
               record.project_name.toLowerCase().includes(searchTerm.toLowerCase())
             );

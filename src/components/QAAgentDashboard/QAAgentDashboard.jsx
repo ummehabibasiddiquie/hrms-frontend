@@ -19,6 +19,7 @@ import ErrorMessage from '../common/ErrorMessage';
 import AppLayout from "../../layouts/AppLayout";
 import QATabsNavigation from "./QATabsNavigation";
 import BillableReport from "../common/BillableReport";
+import QABillableReport from "../dashboard/QABillableReport";
 import KraReport from "../dashboard/KraReport";
 import QAFilterBar from "./QAFilterBar";
 import QAIndividualAuditReport from "./QAIndividualAuditReport";
@@ -450,10 +451,10 @@ const QAAgentDashboard = ({ embedded = false }) => {
       )}
       
       {activeTab === 'billable_report' && <BillableReport title="Agents Billable Report" />}
+      {activeTab === 'qa_billable_report' && <QABillableReport />}
       {activeTab === 'kra_report' && <KraReport />}
-      
       {activeTab === 'my_hours' && <QAHoursTracker mode="self" />}
-      
+
       {activeTab === 'audit_report' && <QAIndividualAuditReport />}
       
       {activeTab === 'qc_form_report' && <QAAgentQCFormReport />}

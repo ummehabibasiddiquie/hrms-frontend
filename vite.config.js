@@ -50,6 +50,7 @@ export default defineConfig(({ mode }) => {
           "/kra",
           "/holiday",
           "/sop",
+          "/task_sop",
           "/api_log_list",
           "/user_monthly_report",
           "/health",

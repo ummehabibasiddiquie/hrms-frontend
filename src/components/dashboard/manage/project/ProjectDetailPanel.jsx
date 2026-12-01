@@ -18,9 +18,10 @@ const ProjectDetailPanel = ({
   openDeleteModal,
   onStatusChanged,
   onTaskCountChange,
+  onSopPendingChange,
 }) => {
   const { user } = useAuth();
-  const [editTaskModal, setEditTaskModal] = useState({ open: false, task: null });
+  const [editTaskModal, setEditTaskModal] = useState({ open: false, task: null, sopOnly: false });
   const [showTasksModal, setShowTasksModal] = useState(false);
   const [taskTableRefresh, setTaskTableRefresh] = useState(Date.now());
   const [showFilesDropdown, setShowFilesDropdown] = useState(false);
@@ -218,7 +219,10 @@ const ProjectDetailPanel = ({
           fillAvailable
           onTaskCountChange={onTaskCountChange}
           onEditTask={(projectId, taskId, taskObj) => {
-            setEditTaskModal({ open: true, task: taskObj });
+            setEditTaskModal({ open: true, task: taskObj, sopOnly: false });
+          }}
+          onEditSop={(projectId, taskId, taskObj) => {
+            setEditTaskModal({ open: true, task: taskObj, sopOnly: true });
           }}
           onTaskUpdated={() => setTaskTableRefresh(Date.now())}
           onDeleteTask={(projectId, taskId) => {
@@ -232,16 +236,21 @@ const ProjectDetailPanel = ({
       {editTaskModal.open && (
         <EditTaskModal
           open={editTaskModal.open}
-          onClose={() => setEditTaskModal({ open: false, task: null })}
+          onClose={() => setEditTaskModal({ open: false, task: null, sopOnly: false })}
           task={editTaskModal.task}
           projectId={project.id}
+          sopOnly={Boolean(editTaskModal.sopOnly)}
+          onSopChanged={() => {
+            setTaskTableRefresh(Date.now());
+            onSopPendingChange?.();
+          }}
           onTaskUpdated={async (projectId, taskId, taskPayload) => {
             const ok = onUpdateTask
               ? await onUpdateTask(projectId, taskId, taskPayload)
               : true;
             if (ok === false) return false;
             setTaskTableRefresh(Date.now());
-            setEditTaskModal({ open: false, task: null });
+            setEditTaskModal({ open: false, task: null, sopOnly: false });
             return true;
           }}
         />

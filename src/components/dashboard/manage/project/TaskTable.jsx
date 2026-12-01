@@ -1,17 +1,34 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { fetchProjectTasks, updateTask } from '../../../../services/projectService';
-import { Edit, Trash2 } from 'lucide-react';
+import { Edit, Trash2, FileText } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import DeleteTaskModal from './DeleteTaskModal';
 import { showApiError } from '../../../../utils/errorMessages';
 import { formatQaTargetSummary } from './qaTargetFields';
+import { useAuth } from '../../../../context/AuthContext';
+import { isSopCheckerRole } from '../../../../utils/roles';
+import api from '../../../../services/api';
 
 const ROW_HEIGHT = 40;
 const VISIBLE_ROWS = 12;
 const COMPACT_VISIBLE_ROWS = 6;
 
-const TaskTable = ({ project, readOnly, onDeleteTask, onEditTask, onTaskUpdated, onTaskCountChange, refresh, compact = false, fillAvailable = false }) => {
+const TaskTable = ({
+  project,
+  readOnly,
+  onDeleteTask,
+  onEditTask,
+  onEditSop,
+  onTaskUpdated,
+  onTaskCountChange,
+  refresh,
+  compact = false,
+  fillAvailable = false,
+}) => {
+  const { user } = useAuth();
+  const canOpenSop = isSopCheckerRole(user?.role_id ?? user?.user_role_id, user?.role_name || user?.user_role);
   const [tasks, setTasks] = useState([]);
+  const [sopStatusByTaskId, setSopStatusByTaskId] = useState(() => ({}));
   const [deleteModal, setDeleteModal] = useState({ open: false, task: null });
   const [togglingId, setTogglingId] = useState(null);
   const tableBodyRef = useRef(null);
@@ -31,7 +48,50 @@ const TaskTable = ({ project, readOnly, onDeleteTask, onEditTask, onTaskUpdated,
         setTasks([]);
         onTaskCountChange?.(project.id, 0);
       });
-  }, [project?.id, typeof refresh === 'undefined' ? null : refresh, onTaskCountChange]);
+    if (user?.user_id) {
+      const userId = user.user_id;
+      const applyStatuses = (rows) => {
+        const map = {};
+        rows.forEach((row) => {
+          const id = String(row.task_id);
+          map[id] = {
+            hasApproved: Boolean(row.has_approved ?? row.hasApproved),
+            hasDraft: Boolean(row.has_draft ?? row.hasDraft ?? true),
+          };
+        });
+        setSopStatusByTaskId(map);
+      };
+      api
+        .post("/task_sop/project_status", {
+          logged_in_user_id: userId,
+          project_id: project.id,
+        })
+        .then((res) => {
+          applyStatuses(res.data?.data?.statuses || []);
+        })
+        .catch(() => {
+          // Fallback if project_status is not deployed yet (old API process)
+          if (!canOpenSop) {
+            setSopStatusByTaskId({});
+            return;
+          }
+          api
+            .post("/task_sop/pending", {
+              logged_in_user_id: userId,
+              project_id: project.id,
+            })
+            .then((res) => {
+              const rows = (res.data?.data?.pending || []).map((row) => ({
+                task_id: row.task_id,
+                has_approved: false,
+                has_draft: true,
+              }));
+              applyStatuses(rows);
+            })
+            .catch(() => setSopStatusByTaskId({}));
+        });
+    }
+  }, [project?.id, typeof refresh === 'undefined' ? null : refresh, onTaskCountChange, user?.user_id, canOpenSop]);
 
   const handleToggleStatus = async (task) => {
     if (readOnly || togglingId) return;
@@ -79,6 +139,18 @@ const TaskTable = ({ project, readOnly, onDeleteTask, onEditTask, onTaskUpdated,
         />
       )}
 
+      {(() => {
+        const pendingCount = Object.values(sopStatusByTaskId).filter((s) => s.hasDraft).length;
+        if (!canOpenSop || pendingCount === 0) return null;
+        return (
+          <div className="mb-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-left">
+            <p className="text-xs font-bold uppercase tracking-wide text-amber-800">SOP-waiting for approval</p>
+            <p className="text-xs text-amber-900 mt-0.5">
+              {pendingCount} task{pendingCount === 1 ? " has" : "s have"} a draft SOP. Open the task and click Approve SOP.
+            </p>
+          </div>
+        );
+      })()}
       <div className={`rounded-lg overflow-hidden border border-slate-200 ${compact ? '' : 'shadow-sm'}`}>
         <div
           className="overflow-x-auto"
@@ -138,6 +210,9 @@ const TaskTable = ({ project, readOnly, onDeleteTask, onEditTask, onTaskUpdated,
                   const qaTarget = formatQaTargetSummary(t);
                   const taskId = t.id || t.task_id;
                   const isActive = Number(t.is_active ?? 1) === 1;
+                  const sopStatus = sopStatusByTaskId[String(taskId)];
+                  const hasDraftSop = Boolean(sopStatus?.hasDraft);
+                  const hasApprovedSop = Boolean(sopStatus?.hasApproved);
                   const cellPad = compact ? 'py-2 px-3' : 'py-4 px-4';
                   const qaTone =
                     qaTarget.mode === 'object_range'
@@ -160,7 +235,25 @@ const TaskTable = ({ project, readOnly, onDeleteTask, onEditTask, onTaskUpdated,
                             </svg>
                           </div>
                           )}
-                          <span className="text-slate-800 font-medium whitespace-normal break-words">{taskName}</span>
+                          <div className="min-w-0">
+                            <span className="text-slate-800 font-medium whitespace-normal break-words">{taskName}</span>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {hasDraftSop ? (
+                                <span className="inline-flex items-center rounded-full bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                  SOP-waiting for approval
+                                </span>
+                              ) : hasApprovedSop ? (
+                                <span className="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                  SOP added
+                                </span>
+                              ) : null}
+                              {!hasApprovedSop && !hasDraftSop && (
+                                <span className="inline-flex items-center rounded-full bg-slate-100 text-slate-500 border border-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                  No SOP
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className={`${cellPad} align-middle`}>
@@ -223,24 +316,45 @@ const TaskTable = ({ project, readOnly, onDeleteTask, onEditTask, onTaskUpdated,
                         )}
                       </td>
                       <td className={`${cellPad} text-center align-middle`}>
-                        {!readOnly && (
+                        {(!readOnly || canOpenSop) && (
                           <div className="flex items-center justify-center gap-1">
-                            <button
-                              onClick={() => onEditTask && onEditTask(project.id, taskId, t)}
-                              className={`text-blue-600 hover:bg-blue-100 rounded-md transition-all ${compact ? 'p-1' : 'p-2 bg-blue-100 hover:bg-blue-600 hover:text-white'}`}
-                              title="Edit Task"
-                              aria-label="Edit Task"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => setDeleteModal({ open: true, task: t })}
-                              className={`text-red-600 hover:bg-red-100 rounded-md transition-all ${compact ? 'p-1' : 'p-2 bg-red-100 hover:bg-red-600 hover:text-white'}`}
-                              title="Delete Task"
-                              aria-label="Delete Task"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => onEditTask?.(project.id, taskId, t)}
+                                className={`text-blue-600 hover:bg-blue-100 rounded-md transition-all ${compact ? 'p-1' : 'p-2 bg-blue-100 hover:bg-blue-600 hover:text-white'}`}
+                                title="Edit Task"
+                                aria-label="Edit Task"
+                              >
+                                <Edit className="w-4 h-4" />
+                              </button>
+                            )}
+                            {canOpenSop && (
+                              <button
+                                type="button"
+                                onClick={() => onEditSop?.(project.id, taskId, t)}
+                                className={`text-amber-800 hover:bg-amber-100 rounded-md transition-all ${
+                                  compact
+                                    ? 'p-1'
+                                    : 'p-2 bg-amber-100 hover:bg-amber-500 hover:text-white'
+                                }`}
+                                title="Task SOP — upload, draft, or approve"
+                                aria-label="Task SOP"
+                              >
+                                <FileText className="w-4 h-4" />
+                              </button>
+                            )}
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteModal({ open: true, task: t })}
+                                className={`text-red-600 hover:bg-red-100 rounded-md transition-all ${compact ? 'p-1' : 'p-2 bg-red-100 hover:bg-red-600 hover:text-white'}`}
+                                title="Delete Task"
+                                aria-label="Delete Task"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>

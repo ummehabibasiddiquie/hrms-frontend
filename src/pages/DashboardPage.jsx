@@ -109,7 +109,7 @@ const DashboardPage = ({
   const isProjectManager = isProjectManagerLike(roleId, roleText);
   const isOperations = isOperationsRole(roleId, roleText);
   const canViewTrackerReport = isQA || canViewAsAm || isProjectManager;
-  const canSeeManageProjects = !isOperations && (isAssistantManager || canManageProjects);
+  const canSeeManageProjects = !isOperations && (isAssistantManager || isQA || canManageProjects);
   const canSeeManageCategoryAndPermissions =
     !isOperations && (isSuperAdmin || isAdmin || isProjectManager || isAssistantManager);
   const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'overview');
@@ -124,7 +124,7 @@ const DashboardPage = ({
   const canManageReportEmails = isSuperAdmin;
   // SOP editors use Manage > SOPs; everyone else views SOPs from the main menu.
   const canManageSops = isSuperAdmin || isAdmin || isProjectManager;
-  const canAccessManage = canManageUsers || canManageProjects || isSuperAdmin || canAccessRoster;
+  const canAccessManage = canManageUsers || canManageProjects || isSuperAdmin || canAccessRoster || isQA;
   const canViewIncentivesTab = isAdmin || userRole === 'FINANCE_HR' || userRole === 'PROJECT_MANAGER' || isSuperAdmin;
   const canViewAdherence = isAdmin || userRole === 'PROJECT_MANAGER' || isQA || isSuperAdmin;
 
@@ -155,7 +155,8 @@ const DashboardPage = ({
     if (activeTab !== 'manage') return;
     const visibleTabs = [
       ...(canManageUsers || isSuperAdmin || isAdmin || isProjectManager ? ['users'] : []),
-      ...(canSeeManageProjects ? ['projects', 'afd'] : []),
+      ...(canSeeManageProjects ? ['projects'] : []),
+      ...(!isOperations && (isAssistantManager || canManageProjects) ? ['afd'] : []),
       ...(canSeeManageCategoryAndPermissions ? ['category'] : []),
       ...(canManageUserPermissions ? ['permissions'] : []),
       ...(canAccessRoster ? ['roster'] : []),
@@ -164,7 +165,7 @@ const DashboardPage = ({
     if (!visibleTabs.includes(adminActiveTab) && visibleTabs.length > 0) {
       setManageSubTab(visibleTabs[0]);
     }
-  }, [activeTab, adminActiveTab, canManageUsers, isSuperAdmin, isAdmin, isAssistantManager, isProjectManager, canManageProjects, canSeeManageProjects, canSeeManageCategoryAndPermissions, canManageUserPermissions, canAccessRoster, canManageReportEmails, canManageSops, setManageSubTab]);
+  }, [activeTab, adminActiveTab, canManageUsers, isSuperAdmin, isAdmin, isAssistantManager, isProjectManager, isQA, canManageProjects, canSeeManageProjects, canSeeManageCategoryAndPermissions, canManageUserPermissions, canAccessRoster, canManageReportEmails, canManageSops, setManageSubTab]);
 
   useEffect(() => {
     if (activeTab === 'sops' && canManageSops) {
@@ -243,7 +244,7 @@ const DashboardPage = ({
     } finally {
       setLoadingManagedProjects(false);
     }
-  }, [currentUser]);
+  }, [currentUser?.user_id]);
 
   // Load users for Manage → Users tab from backend
   // Fallback no-op for handleResolveRequest to prevent ReferenceError
@@ -260,16 +261,18 @@ const DashboardPage = ({
         setError(getFriendlyErrorMessage('User session invalid. Please log in again.'));
         return;
       }
-      if (!dropdowns.designations || dropdowns.designations.length === 0) {
-        await loadDropdowns();
+      let designationList = dropdowns.designations;
+      if (!designationList?.length) {
+        const data = await loadDropdowns();
+        designationList = data?.designations || designationList || [];
       }
       const res = await fetchUsersList(userId, device_id, device_type);
       if (res.status === 200 || res.status === '200') {
         const usersArray = Array.isArray(res.data) ? res.data : [];
         const formatted = usersArray.map(u => {
           let designationName = u.designation || u.designation_name || '';
-          if (!designationName && u.designation_id && dropdowns.designations) {
-            const designationObj = dropdowns.designations.find(
+          if (!designationName && u.designation_id && designationList?.length) {
+            const designationObj = designationList.find(
               d => d.designation_id === u.designation_id || d.id === u.designation_id
             );
             if (designationObj) {
@@ -321,7 +324,7 @@ const DashboardPage = ({
     } finally {
       setLoadingManagedUsers(false);
     }
-  }, [currentUser, device_id, device_type, dropdowns.designations, loadDropdowns]);
+  }, [currentUser?.user_id, currentUser?.id, device_id, device_type, loadDropdowns]);
 
   useEffect(() => {
     // Load users ONLY when on the Manage tab AND User Management sub-tab is active AND user has permission
@@ -329,7 +332,7 @@ const DashboardPage = ({
       loadUsers();
     }
     // Load projects for Assistant Manager when switching to projects tab
-    if (activeTab === 'manage' && adminActiveTab === 'projects' && (isAssistantManager || canManageProjects)) {
+    if (activeTab === 'manage' && adminActiveTab === 'projects' && (isAssistantManager || isQA || canManageProjects)) {
       loadProjects();
     }
   }, [activeTab, adminActiveTab, canManageUsers, loadUsers, isAssistantManager, canManageProjects, loadProjects]);
@@ -578,6 +581,26 @@ const DashboardPage = ({
                   potentialAPMs={potentialAPMs}
                   potentialQAs={potentialQAs}
                 />
+              ) : isQA || isAssistantManager ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950">
+                    <p className="text-sm font-bold">Task SOP access</p>
+                    <p className="text-xs mt-0.5">
+                      You can open tasks to add, edit draft, discard, or approve Task SOPs.
+                      Project and task fields stay view-only unless you have project manage permission.
+                    </p>
+                  </div>
+                  <ProjectsManagement
+                    projects={managedProjects}
+                    onUpdateProjects={setManagedProjects}
+                    loading={loadingManagedProjects}
+                    loadProjects={loadProjects}
+                    potentialOwners={potentialOwners}
+                    potentialAPMs={potentialAPMs}
+                    potentialQAs={potentialQAs}
+                    readOnly={true}
+                  />
+                </div>
               ) : (
                 <div className="p-12 text-center">
                   <div className="w-16 h-16 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-4">
@@ -586,20 +609,6 @@ const DashboardPage = ({
                   <h3 className="font-bold text-xl mb-2 text-slate-800">View Only Access</h3>
                   <p className="text-slate-600 mb-4">You can view project information but don't have permission to make changes.</p>
                   <p className="text-sm text-slate-500">Contact your administrator if you need edit access.</p>
-                  
-                  {/* Show read-only view */}
-                  <div className="mt-8">
-                    <ProjectsManagement
-                      projects={managedProjects}
-                      onUpdateProjects={setManagedProjects}
-                      loading={loadingManagedProjects}
-                      loadProjects={loadProjects}
-                      potentialOwners={potentialOwners}
-                      potentialAPMs={potentialAPMs}
-                      potentialQAs={potentialQAs}
-                      readOnly={true}
-                    />
-                  </div>
                 </div>
               )
             )}
@@ -634,7 +643,7 @@ const DashboardPage = ({
         </div>
       )}
 
-      {activeTab === 'my_projects' && (isAgent || isQA || isTeamLeader) && <MyProjects />}
+      {activeTab === 'my_projects' && (isQA || isTeamLeader) && <MyProjects />}
 
       {activeTab === 'sops' && !canManageSops && (
         <div className="max-w-7xl mx-auto mt-2">
