@@ -18,13 +18,15 @@ const ProjectDetailPanel = ({
   openDeleteModal,
   onStatusChanged,
   onTaskCountChange,
+  onSopPendingChange,
 }) => {
   const { user } = useAuth();
-  const [editTaskModal, setEditTaskModal] = useState({ open: false, task: null });
+  const [editTaskModal, setEditTaskModal] = useState({ open: false, task: null, sopOnly: false });
   const [showTasksModal, setShowTasksModal] = useState(false);
   const [taskTableRefresh, setTaskTableRefresh] = useState(Date.now());
   const [showFilesDropdown, setShowFilesDropdown] = useState(false);
   const [projectFiles, setProjectFiles] = useState([]);
+  const [sopLinks, setSopLinks] = useState([]);
   const [togglingStatus, setTogglingStatus] = useState(false);
   const filesDropdownRef = useRef(null);
   const filesButtonRef = useRef(null);
@@ -75,9 +77,11 @@ const ProjectDetailPanel = ({
             ? current.project_files
             : []
         );
+        setSopLinks(Array.isArray(current?.sop_links) ? current.sop_links : []);
       } catch {
         toast.error("Failed to load project files");
         setProjectFiles([]);
+        setSopLinks([]);
       }
     }
     setShowFilesDropdown(!showFilesDropdown);
@@ -117,8 +121,27 @@ const ProjectDetailPanel = ({
                 ref={filesDropdownRef}
                 className="absolute top-full left-0 mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-xl z-50 max-h-64 overflow-y-auto"
               >
+                {sopLinks.length > 0 && (
+                  <div className="border-b border-slate-200">
+                    <p className="px-4 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">SOP links</p>
+                    {sopLinks.map((link, index) => (
+                      <a
+                        key={`${link.url}-${index}`}
+                        href={link.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block px-4 py-2 text-sm text-blue-700 hover:bg-blue-50 truncate"
+                        title={link.url}
+                      >
+                        {link.title || link.url}
+                      </a>
+                    ))}
+                  </div>
+                )}
                 {projectFiles.length === 0 ? (
-                  <p className="px-4 py-6 text-sm text-slate-500 text-center">No files uploaded</p>
+                  sopLinks.length === 0 ? (
+                    <p className="px-4 py-6 text-sm text-slate-500 text-center">No files uploaded</p>
+                  ) : null
                 ) : (
                   projectFiles.map((fileUrl, index) => {
                     const fileName = fileUrl.split("/").pop() || `File ${index + 1}`;
@@ -196,7 +219,10 @@ const ProjectDetailPanel = ({
           fillAvailable
           onTaskCountChange={onTaskCountChange}
           onEditTask={(projectId, taskId, taskObj) => {
-            setEditTaskModal({ open: true, task: taskObj });
+            setEditTaskModal({ open: true, task: taskObj, sopOnly: false });
+          }}
+          onEditSop={(projectId, taskId, taskObj) => {
+            setEditTaskModal({ open: true, task: taskObj, sopOnly: true });
           }}
           onTaskUpdated={() => setTaskTableRefresh(Date.now())}
           onDeleteTask={(projectId, taskId) => {
@@ -210,16 +236,21 @@ const ProjectDetailPanel = ({
       {editTaskModal.open && (
         <EditTaskModal
           open={editTaskModal.open}
-          onClose={() => setEditTaskModal({ open: false, task: null })}
+          onClose={() => setEditTaskModal({ open: false, task: null, sopOnly: false })}
           task={editTaskModal.task}
           projectId={project.id}
+          sopOnly={Boolean(editTaskModal.sopOnly)}
+          onSopChanged={() => {
+            setTaskTableRefresh(Date.now());
+            onSopPendingChange?.();
+          }}
           onTaskUpdated={async (projectId, taskId, taskPayload) => {
             const ok = onUpdateTask
               ? await onUpdateTask(projectId, taskId, taskPayload)
               : true;
             if (ok === false) return false;
             setTaskTableRefresh(Date.now());
-            setEditTaskModal({ open: false, task: null });
+            setEditTaskModal({ open: false, task: null, sopOnly: false });
             return true;
           }}
         />

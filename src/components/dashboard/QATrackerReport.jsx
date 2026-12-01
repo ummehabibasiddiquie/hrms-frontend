@@ -4,11 +4,12 @@
  * Description: QA Tracker Report - Shows tracker entries for assigned agents with filters
  */
 import React, { useEffect, useState, useMemo } from "react";
-import { Download, Filter, FileDown, Users as UsersIcon, Calendar, RotateCcw, RefreshCw, Edit, Trash2, X, ChevronDown, Briefcase, ListTodo, Info, Plus, ListChecks, Clock, TrendingUp, Target, FileText } from "lucide-react";
+import { Download, Filter, FileDown, Users as UsersIcon, Calendar, RotateCcw, RefreshCw, Edit, Trash2, X, ChevronDown, ChevronUp, ChevronsUpDown, Briefcase, ListTodo, Info, Plus, ListChecks, Clock, TrendingUp, Target, FileText } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { downloadCSV, jsonToCSV } from "../../utils/csvExport";
 import api from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
+import { isOperationsRole, isProjectManagerLike } from "../../utils/roles";
 import { log, logError } from "../../config/environment";
 import { useDeviceInfo } from "../../hooks/useDeviceInfo";
 import { DateRangePicker } from "../common/CustomCalendar";
@@ -46,7 +47,7 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 const QATrackerReport = () => {
   const { user } = useAuth();
   const { device_id, device_type } = useDeviceInfo();
-  
+
   // Sub-tab state synced to ?subtab= (e.g. /dashboard?tab=tracker_report&subtab=task_eod_report)
   const [activeSubTab, setActiveSubTab] = useRoutedSubTab('tracker_report', {
     parentTab: 'tracker_report',
@@ -60,10 +61,10 @@ const QATrackerReport = () => {
   const isAssistantManager =
     !isTeamLeader &&
     (roleId === 4 || role === 'assistant manager' || (role.includes('assistant') && !role.includes('team leader')));
-  const canMutateTracker = !isQAAgent && !isTeamLeader;
+  const canMutateTracker = !isQAAgent && !isTeamLeader && !isOperationsRole(roleId, role);
   
   // Check if user is PM, Admin, or Super Admin (for team filter visibility)
-  const isProjectManager = roleId === 3 || role.includes('project manager');
+  const isProjectManager = isProjectManagerLike(roleId, role);
   const isAdmin = roleId === 1 || roleId === 2 || role === 'admin' || role === 'super admin';
   const isSuperAdmin = roleId === 1 || role.includes('super');
   const canViewTeamFilter = isProjectManager || isAdmin || isSuperAdmin;
@@ -84,6 +85,8 @@ const QATrackerReport = () => {
     hasPrevious: false,
     hasNext: false,
   });
+  const [sortBy, setSortBy] = useState("date_time");
+  const [sortDir, setSortDir] = useState("desc");
 
   // Filter states
   const [selectedAgents, setSelectedAgents] = useState([]);
@@ -346,6 +349,9 @@ const QATrackerReport = () => {
       }
     }
 
+    payload.sort_by = sortBy;
+    payload.sort_dir = sortDir;
+
     if (includePagination) {
       payload.paginate = true;
       payload.page = page;
@@ -456,7 +462,7 @@ const QATrackerReport = () => {
       fetchData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.user_id, device_id, device_type, startDate, endDate, selectedAgents, selectedTeams, selectedProject, selectedTasks, currentPage, itemsPerPage]);
+  }, [user?.user_id, device_id, device_type, startDate, endDate, selectedAgents, selectedTeams, selectedProject, selectedTasks, currentPage, itemsPerPage, sortBy, sortDir]);
 
   // Filter tasks based on selected project for cascading dropdown
   const filteredTasksList = useMemo(() => {
@@ -474,6 +480,12 @@ const QATrackerReport = () => {
     if (value === null || value === undefined || value === '') return '0.00';
     const num = Number(value);
     return isNaN(num) ? '0.00' : num.toFixed(2);
+  };
+
+  const formatWorkedHours = (value) => {
+    if (value === null || value === undefined || value === '') return '—';
+    const num = Number(value);
+    return Number.isNaN(num) ? '—' : String(num);
   };
 
   // Custom Dropdown Component for Edit Modal (single select)
@@ -546,6 +558,18 @@ const QATrackerReport = () => {
     setSelectedTasks([]);
     setStartDate(today);
     setEndDate(today);
+    setSortBy("date_time");
+    setSortDir("desc");
+    setCurrentPage(1);
+  };
+
+  const handleSort = (column) => {
+    if (sortBy === column) {
+      setSortDir((dir) => (dir === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(column);
+      setSortDir(column === "date_time" ? "desc" : "asc");
+    }
     setCurrentPage(1);
   };
 
@@ -1396,6 +1420,9 @@ const QATrackerReport = () => {
           'Shift': shiftDisplay,
           'Per Hour Target': tracker.tenure_target || 0,
           'Production': tracker.production || 0,
+          'Worked Hours': tracker.worked_hours != null && tracker.worked_hours !== ''
+            ? Number(tracker.worked_hours)
+            : '',
           'Billable Hours': tracker.billable_hours !== null && tracker.billable_hours !== undefined
             ? Number(tracker.billable_hours).toFixed(2)
             : "0.00",
@@ -1414,6 +1441,7 @@ const QATrackerReport = () => {
         'Shift': '',
         'Per Hour Target': '',
         'Production': Number(exportTotals.production || 0).toFixed(2),
+        'Worked Hours': '',
         'Billable Hours': Number(exportTotals.billableHours || 0).toFixed(2),
         'Notes': '',
         'Has File': ''
@@ -1652,32 +1680,80 @@ const QATrackerReport = () => {
                   <col style={{ width: isQAAgent ? '10%' : '9%' }}/>
                   <col style={{ width: isQAAgent ? '10%' : '9%' }}/>
                   <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
-                  <col style={{ width: isQAAgent ? '9%' : '8%' }}/>
-                  <col style={{ width: isQAAgent ? '9%' : '8%' }}/>
-                  <col style={{ width: isQAAgent ? '16%' : '14%' }}/>
-                  <col style={{ width: isQAAgent ? '10%' : '8%' }}/>
                   <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
-                  {canMutateTracker && <col style={{ width: '13%' }}/>}
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  <col style={{ width: isQAAgent ? '14%' : '12%' }}/>
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  {canMutateTracker && <col style={{ width: '12%' }}/>}
                 </colgroup>
                 <thead className="bg-gradient-to-r from-blue-600 to-blue-700 sticky top-0 z-10">
                   <tr>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Date/Time</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">{canViewTeamFilter ? 'Agent / Team' : 'Agent'}</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Project</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Task</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Per Hour Target</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Production</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Billable Hours</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Notes</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">File</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Shift</th>
-                    {canMutateTracker && <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">Actions</th>}
+                    {[
+                      { key: "date_time", label: "Date/Time" },
+                      { key: "agent", label: canViewTeamFilter ? "Agent / Team" : "Agent" },
+                      { key: "project", label: "Project" },
+                      { key: "task", label: "Task" },
+                      { key: "tenure_target", label: "Per Hour Target" },
+                      { key: "production", label: "Production" },
+                      { key: "worked_hours", label: "Worked Hours" },
+                      { key: "billable_hours", label: "Billable Hours" },
+                      { key: "notes", label: "Notes" },
+                    ].map((column) => {
+                      const active = sortBy === column.key;
+                      return (
+                        <th
+                          key={column.key}
+                          className="px-4 py-4 font-semibold text-white text-sm text-left"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSort(column.key)}
+                            className="inline-flex items-center gap-1.5 text-left leading-snug hover:text-blue-100 transition-colors"
+                            title={`Sort ${column.label} ${active && sortDir === "asc" ? "descending" : "ascending"}`}
+                          >
+                            <span>{column.label}</span>
+                            {active ? (
+                              sortDir === "asc" ? (
+                                <ChevronUp className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 shrink-0" />
+                              )
+                            ) : (
+                              <ChevronsUpDown className="w-4 h-4 shrink-0 opacity-60" />
+                            )}
+                          </button>
+                        </th>
+                      );
+                    })}
+                    <th className="px-4 py-4 font-semibold text-white text-sm text-center">File</th>
+                    <th className="px-4 py-4 font-semibold text-white text-sm text-left">
+                      <button
+                        type="button"
+                        onClick={() => handleSort("shift")}
+                        className="inline-flex items-center gap-1.5 text-left leading-snug hover:text-blue-100 transition-colors"
+                        title={`Sort Shift ${sortBy === "shift" && sortDir === "asc" ? "descending" : "ascending"}`}
+                      >
+                        <span>Shift</span>
+                        {sortBy === "shift" ? (
+                          sortDir === "asc" ? (
+                            <ChevronUp className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 shrink-0" />
+                          )
+                        ) : (
+                          <ChevronsUpDown className="w-4 h-4 shrink-0 opacity-60" />
+                        )}
+                      </button>
+                    </th>
+                    {canMutateTracker && <th className="px-4 py-4 font-semibold text-white text-sm text-center">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {loading ? (
                     <tr>
-                      <td colSpan={isQAAgent ? "10" : "11"} className="px-5 py-16 text-center">
+                      <td colSpan={canMutateTracker ? "12" : "11"} className="px-5 py-16 text-center">
                         <div className="flex flex-col items-center justify-center gap-4">
                           <RefreshCw className="w-10 h-10 text-blue-600 animate-spin" />
                           <p className="text-slate-600 font-medium text-base">Loading tracker data...</p>
@@ -1686,7 +1762,7 @@ const QATrackerReport = () => {
                     </tr>
                   ) : trackers.length === 0 ? (
                     <tr>
-                      <td colSpan={isQAAgent ? "10" : "11"} className="px-5 py-16 text-center">
+                      <td colSpan={canMutateTracker ? "12" : "11"} className="px-5 py-16 text-center">
                         <div className="flex flex-col items-center justify-center gap-4">
                           <svg className="w-16 h-16 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -1745,6 +1821,9 @@ const QATrackerReport = () => {
                         </td>
                         <td className="px-5 py-3 align-middle font-bold text-green-700 whitespace-nowrap">
                           {formatDecimal(tracker.production)}
+                        </td>
+                        <td className="px-5 py-3 align-middle font-semibold text-slate-800 whitespace-nowrap">
+                          {formatWorkedHours(tracker.worked_hours)}
                         </td>
                         <td className="px-5 py-3 align-middle font-bold text-purple-700 whitespace-nowrap">
                           {formatDecimal(tracker.billable_hours)}

@@ -8,10 +8,9 @@ import {
   FileCheck2,
   Percent,
   Funnel,
-  Clock,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
-import { MonthYearPicker, getCurrentYyyyMm, yyyyMmToMonthYear } from "../common/CustomCalendar";
+import { MonthYearPicker, getCurrentYyyyMm, monthYearToYyyyMm, yyyyMmToMonthYear } from "../common/CustomCalendar";
 import SearchableSelect from "../common/SearchableSelect";
 import { exportKraReport, fetchKraReport, fetchKraUsers, saveKraNotes } from "../../services/kraService";
 
@@ -21,8 +20,12 @@ const KRA_GO_LIVE_MONTH = "SEP2026";
 const STATUS_STYLE = {
   PRESENT: "bg-green-50 text-green-700 border border-green-200",
   "HALF DAY": "bg-amber-50 text-amber-700 border border-amber-200",
+  "HALF DAY (ROSTER)": "bg-yellow-50 text-yellow-800 border border-yellow-200",
+  "HALF DAY (UNROSTERED)": "bg-amber-50 text-amber-800 border border-amber-200",
   ABSENT: "bg-red-50 text-red-700 border border-red-200",
   LEAVE: "bg-yellow-50 text-yellow-800 border border-yellow-200",
+  "LEAVE (ROSTER)": "bg-yellow-50 text-yellow-800 border border-yellow-200",
+  "LEAVE (UNROSTERED)": "bg-amber-50 text-amber-800 border border-amber-200",
   "WEEK OFF": "bg-sky-50 text-sky-700 border border-sky-200",
   WFH: "bg-teal-50 text-teal-700 border border-teal-200",
   UNROSTERED: "bg-orange-50 text-orange-700 border border-orange-300",
@@ -33,8 +36,12 @@ const STATUS_ROW_TINT = {
   "WEEK OFF": "bg-sky-50/70",
   HOLIDAY: "bg-indigo-50/50",
   LEAVE: "bg-yellow-50/60",
+  "LEAVE (ROSTER)": "bg-yellow-50/60",
+  "LEAVE (UNROSTERED)": "bg-amber-50/50",
   ABSENT: "bg-red-50/40",
   "HALF DAY": "bg-amber-50/40",
+  "HALF DAY (ROSTER)": "bg-yellow-50/60",
+  "HALF DAY (UNROSTERED)": "bg-amber-50/50",
 };
 
 function flagClass(value) {
@@ -52,9 +59,52 @@ function notesFromReport(report) {
   return Object.fromEntries((report?.days || []).map((day) => [day.work_date, day.note || ""]));
 }
 
+function ratioTone(yes, total) {
+  const den = Number(total) || 0;
+  if (!den) return "neutral";
+  const pct = ((Number(yes) || 0) / den) * 100;
+  if (pct >= 90) return "good";
+  if (pct >= 75) return "ok";
+  return "bad";
+}
+
+function percentTone(value) {
+  if (value == null || value === "") return "neutral";
+  const n = Number(value);
+  if (Number.isNaN(n)) return "neutral";
+  if (n >= 90) return "good";
+  if (n >= 75) return "ok";
+  return "bad";
+}
+
+function reportingTone(lowTrackerDays) {
+  const n = Number(lowTrackerDays) || 0;
+  if (n <= 3) return "good";
+  if (n <= 6) return "ok";
+  return "bad";
+}
+
+function yesBadgeClass(tone) {
+  if (tone === "bad") return "bg-red-50 text-red-700 border-red-200";
+  if (tone === "ok") return "bg-orange-50 text-orange-700 border-orange-200";
+  return "bg-green-50 text-green-700 border-green-200";
+}
+
+function yesDotClass(tone) {
+  if (tone === "bad") return "bg-red-500";
+  if (tone === "ok") return "bg-orange-500";
+  return "bg-green-500";
+}
+
+function isBeforeGoLive(monthYear) {
+  const value = monthYearToYyyyMm(monthYear);
+  const goLive = monthYearToYyyyMm(KRA_GO_LIVE_MONTH);
+  return Boolean(value && goLive && value < goLive);
+}
+
 function defaultKraMonth() {
   const current = yyyyMmToMonthYear(getCurrentYyyyMm());
-  return current < KRA_GO_LIVE_MONTH ? KRA_GO_LIVE_MONTH : current;
+  return isBeforeGoLive(current) ? KRA_GO_LIVE_MONTH : current;
 }
 
 export default function KraReport() {
@@ -87,7 +137,7 @@ export default function KraReport() {
 
   const loadReport = useCallback(async () => {
     if (!userId || !monthYear || monthYear === "all") return;
-    if (monthYear < KRA_GO_LIVE_MONTH) {
+    if (isBeforeGoLive(monthYear)) {
       setMonthYear(KRA_GO_LIVE_MONTH);
       return;
     }
@@ -177,6 +227,16 @@ export default function KraReport() {
 
   const counts = report?.counts || {};
   const scores = Object.fromEntries((report?.scores || []).map((row) => [row.key, row.earned]));
+  const prodTone = ratioTone(counts.productivity_yes, counts.working_days);
+  const qualTone = ratioTone(counts.quality_yes, counts.working_days);
+  const rosterTone = ratioTone(counts.present_days, counts.schedule_working_days ?? counts.working_days);
+  const reportTone = reportingTone(counts.low_tracker_days);
+  const kraTone = percentTone(report?.totals?.kra_percent);
+  const fullTarget = report?.rules?.productivity_hours ?? 9;
+  const halfTarget = report?.rules?.productivity_half_day_hours ?? (fullTarget / 2);
+  const tenureVal = report?.effective_tenure ?? 1;
+  const targetLabel = fullTarget === 9 ? "≥ 9h (Half: 4.5h)" : `≥ ${fullTarget}h (Half: ${halfTarget}h)`;
+  const tenureLabel = tenureVal && tenureVal !== 1 ? ` · Tenure ${tenureVal}` : "";
   const throughLabel = report?.period_end
     ? report.is_current_month
       ? `Through ${report.period_end} (today)`
@@ -197,6 +257,7 @@ export default function KraReport() {
                 From {KRA_GO_LIVE_MONTH}
                 {throughLabel ? ` · ${throughLabel}` : ""}
                 {report?.user_name ? ` · ${report.user_name}` : ""}
+                {tenureLabel}
               </p>
             </div>
           </div>
@@ -209,7 +270,7 @@ export default function KraReport() {
               minMonthYear={KRA_GO_LIVE_MONTH}
               onMonthYearChange={(next) => {
                 if (!next || next === "all") return;
-                setMonthYear(next < KRA_GO_LIVE_MONTH ? KRA_GO_LIVE_MONTH : next);
+                setMonthYear(isBeforeGoLive(next) ? KRA_GO_LIVE_MONTH : next);
               }}
             />
           </div>
@@ -269,47 +330,86 @@ export default function KraReport() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
             <ScoreCard
               title="Productivity"
               weight="33%"
               value={scores.productivity}
-              hint={`${counts.productivity_yes || 0} of ${counts.working_days || 0} days ≥ 9h`}
+              tone={prodTone}
+              hint={`${counts.productivity_yes || 0} of ${counts.working_days || 0} days met target (${targetLabel})`}
+              hintTooltip={`${counts.productivity_yes || 0} of ${counts.working_days || 0} working days achieved target (Full day: ≥ ${fullTarget}h, Half day: ≥ ${halfTarget}h${tenureLabel}). Green ≥ 90% of working days, orange 75–89%, red below 75%. Formula: (YES days / Working days) × 33%`}
               icon={Target}
+              badges={
+                <>
+                  <span
+                    title={`${counts.productivity_yes ?? 0} working days achieved target (≥ ${fullTarget}h / ${halfTarget}h)`}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-bold border cursor-help ${yesBadgeClass(prodTone)}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${yesDotClass(prodTone)}`} />
+                    Yes: {counts.productivity_yes ?? 0}
+                  </span>
+                  <span
+                    title={`${counts.productivity_no ?? 0} working days below target (< ${fullTarget}h / ${halfTarget}h)`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-bold bg-red-50 text-red-700 border border-red-200 cursor-help hover:bg-red-100 transition-colors"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                    No: {counts.productivity_no ?? 0}
+                  </span>
+                </>
+              }
             />
             <ScoreCard
               title="Quality"
               weight="33%"
               value={scores.quality}
+              tone={qualTone}
               hint={`${counts.quality_yes || 0} of ${counts.working_days || 0} days ≥ 98%`}
+              hintTooltip={`${counts.quality_yes || 0} of ${counts.working_days || 0} working days with QC score ≥ 98%. Green ≥ 90% of working days, orange 75–89%, red below 75%. Formula: (QC YES days / Working days) × 33%`}
               icon={Award}
+              badges={
+                <>
+                  <span
+                    title={`${counts.quality_yes ?? 0} working days with QC score ≥ 98%`}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-bold border cursor-help ${yesBadgeClass(qualTone)}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${yesDotClass(qualTone)}`} />
+                    Yes: {counts.quality_yes ?? 0}
+                  </span>
+                  <span
+                    title={`${counts.quality_no ?? 0} working days with QC score < 98%`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-bold bg-red-50 text-red-700 border border-red-200 cursor-help hover:bg-red-100 transition-colors"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                    No: {counts.quality_no ?? 0}
+                  </span>
+                </>
+              }
             />
             <ScoreCard
               title="Roster"
               weight="10%"
               value={scores.schedule}
-              hint={`${counts.present_days || 0} present / ${counts.working_days || 0} working`}
+              tone={rosterTone}
+              hint={`${counts.present_days || 0} present / ${counts.schedule_working_days ?? counts.working_days ?? 0} working`}
+              hintTooltip={`${counts.present_days || 0} present days out of ${counts.schedule_working_days ?? counts.working_days ?? 0} working days. Green ≥ 90%, orange 75–89%, red below 75%. This total drops roster leave only.`}
               icon={CalendarDays}
             />
             <ScoreCard
               title="Reporting"
               weight="14%"
               value={scores.reporting}
-              hint={`${counts.low_tracker_days || 0} days under 7 trackers`}
+              tone={reportTone}
+              hint={`${counts.low_tracker_days || 0} low tracker days (< 7 full / < 4 half)`}
+              hintTooltip={`${counts.low_tracker_days || 0} working days with low trackers (< 7 on full day, < 4 on half day). 0–3 missed tracker days = 14% (green), 4–6 = 7% (orange), more than 6 = 0% (red). 0 missed days is full score.`}
               icon={FileCheck2}
-            />
-            <ScoreCard
-              title="Timeliness"
-              weight="10%"
-              value={scores.timeliness}
-              hint="Fill in Excel (KRA Score D13)"
-              icon={Clock}
             />
             <ScoreCard
               title="KRA"
               weight={`${report.totals?.applicable_weight || 100}%`}
               value={report.totals?.kra_percent}
+              tone={kraTone}
               hint={`Earned ${formatScore(report.totals?.earned)} / ${report.totals?.applicable_weight || 100}`}
+              hintTooltip={`Total KRA: Earned ${formatScore(report.totals?.earned)} out of ${report.totals?.applicable_weight || 100}%. Green ≥ 90%, orange 75–89%, red below 75%.`}
               icon={Percent}
               accent
             />
@@ -342,15 +442,30 @@ export default function KraReport() {
                           <span className="text-slate-300">—</span>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 tabular-nums text-slate-800">
+                      <td className={`px-4 py-2.5 tabular-nums font-semibold ${
+                        day.productivity === "NO"
+                          ? "text-red-600"
+                          : day.productivity === "YES"
+                            ? "text-green-700"
+                            : "text-slate-800"
+                      }`}>
                         {day.billable_hours == null ? "—" : Number(day.billable_hours).toFixed(2)}
                       </td>
                       <td className="px-4 py-2.5">
-                        <span className={`px-2 py-0.5 rounded-lg text-xs font-bold inline-block ${flagClass(day.productivity)}`}>
+                        <span
+                          title={day.target_hours ? `Target: ≥ ${day.target_hours}h` : undefined}
+                          className={`px-2 py-0.5 rounded-lg text-xs font-bold inline-block ${day.target_hours ? "cursor-help" : ""} ${flagClass(day.productivity)}`}
+                        >
                           {day.productivity || "—"}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 tabular-nums text-slate-800">
+                      <td className={`px-4 py-2.5 tabular-nums font-semibold ${
+                        day.quality === "NO"
+                          ? "text-red-600"
+                          : day.quality === "YES"
+                            ? "text-green-700"
+                            : "text-slate-800"
+                      }`}>
                         {day.qc_score == null ? "—" : Number(day.qc_score).toFixed(2)}
                       </td>
                       <td className="px-4 py-2.5">
@@ -358,7 +473,16 @@ export default function KraReport() {
                           {day.quality || "—"}
                         </span>
                       </td>
-                      <td className={`px-4 py-2.5 tabular-nums font-semibold ${day.low_tracker ? "text-red-600" : "text-slate-800"}`}>
+                      <td
+                        title={
+                          day.tracker_count != null
+                            ? ["HALF DAY", "HALF DAY (ROSTER)", "HALF DAY (UNROSTERED)"].includes(day.attendance)
+                              ? `Target: ≥ 4 trackers (${day.tracker_count < 4 ? "Non-compliant (<4)" : "Compliant"})`
+                              : `Target: ≥ 7 trackers (${day.tracker_count < 7 ? "Non-compliant (<7)" : "Compliant"})`
+                            : undefined
+                        }
+                        className={`px-4 py-2.5 tabular-nums font-semibold cursor-default ${day.low_tracker ? "text-red-600" : "text-slate-800"}`}
+                      >
                         {day.tracker_count == null ? "—" : day.tracker_count}
                       </td>
                       <td className="px-4 py-2.5">
@@ -382,31 +506,111 @@ export default function KraReport() {
   );
 }
 
-function ScoreCard({ title, weight, value, hint, icon: Icon, accent = false }) {
+function ScoreCard({
+  title,
+  weight,
+  value,
+  hint,
+  hintTooltip,
+  icon: Icon,
+  accent = false,
+  badges = null,
+  tone = "neutral",
+}) {
+  const cardClass = accent
+    ? tone === "bad"
+      ? "bg-gradient-to-br from-red-600 via-red-700 to-rose-800 border-red-600 text-white"
+      : tone === "ok"
+        ? "bg-gradient-to-br from-orange-500 via-orange-600 to-amber-700 border-orange-500 text-white"
+        : tone === "good"
+          ? "bg-gradient-to-br from-emerald-600 via-green-700 to-teal-700 border-emerald-600 text-white"
+          : "bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-700 border-blue-600 text-white"
+    : tone === "bad"
+      ? "bg-white border-red-300 hover:border-red-400"
+      : tone === "ok"
+        ? "bg-white border-orange-300 hover:border-orange-400"
+        : tone === "good"
+          ? "bg-white border-green-300 hover:border-green-400"
+          : "bg-white border-slate-200 hover:border-blue-300";
+  const valueClass = accent
+    ? "text-white"
+    : tone === "bad"
+      ? "text-red-700"
+      : tone === "ok"
+        ? "text-orange-700"
+        : tone === "good"
+          ? "text-green-700"
+          : "text-slate-900";
+  const weightClass = accent
+    ? "text-white/80"
+    : tone === "bad"
+      ? "text-red-600"
+      : tone === "ok"
+        ? "text-orange-600"
+        : tone === "good"
+          ? "text-green-600"
+          : "text-blue-600";
+  const hintClass = accent
+    ? "text-white/80"
+    : tone === "bad"
+      ? "text-red-600"
+      : tone === "ok"
+        ? "text-orange-600"
+        : "text-slate-500";
+  const iconWrap = accent
+    ? "bg-white/15"
+    : tone === "bad"
+      ? "bg-red-100"
+      : tone === "ok"
+        ? "bg-orange-100"
+        : tone === "good"
+          ? "bg-green-100"
+          : "bg-blue-100";
+  const iconClass = accent
+    ? "text-white"
+    : tone === "bad"
+      ? "text-red-600"
+      : tone === "ok"
+        ? "text-orange-600"
+        : tone === "good"
+          ? "text-green-600"
+          : "text-blue-600";
+
   return (
     <div
-      className={`relative overflow-hidden rounded-xl shadow-md hover:shadow-lg transition-all duration-300 border-2 ${
-        accent
-          ? "bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-700 border-blue-600 text-white"
-          : "bg-white border-slate-200 hover:border-blue-300"
-      }`}
+      className={`relative overflow-hidden rounded-xl shadow-md hover:shadow-lg transition-all duration-300 border-2 flex flex-col justify-between ${cardClass}`}
     >
       {!accent && <div className="absolute top-0 right-0 w-24 h-24 bg-blue-500/5 rounded-full -translate-y-12 translate-x-12" />}
-      <div className="relative p-4 flex items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <p className={`text-xs font-bold uppercase tracking-wide truncate ${accent ? "text-blue-100" : "text-slate-600"}`}>
-              {title}
-            </p>
-            <span className={`text-[11px] font-bold ${accent ? "text-blue-100" : "text-blue-600"}`}>{weight}</span>
+      <div className="relative p-4 flex items-start justify-between gap-2.5 h-full">
+        <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div>
+            <div className="flex items-center justify-between gap-1.5 mb-1.5">
+              <p
+                title={title}
+                className={`text-xs font-bold uppercase tracking-wide truncate ${accent ? "text-white/80" : "text-slate-600"}`}
+              >
+                {title}
+              </p>
+              <span className={`text-[11px] font-bold flex-shrink-0 ${weightClass}`}>{weight}</span>
+            </div>
+            <h3 className={`text-xl sm:text-2xl font-extrabold tabular-nums ${valueClass}`}>
+              {accent && value != null ? `${formatScore(value)}%` : formatScore(value)}
+            </h3>
+            {badges && (
+              <div className="flex items-center gap-1.5 my-1.5 flex-wrap">
+                {badges}
+              </div>
+            )}
           </div>
-          <h3 className={`text-xl sm:text-2xl font-extrabold tabular-nums ${accent ? "text-white" : "text-slate-900"}`}>
-            {accent && value != null ? `${formatScore(value)}%` : formatScore(value)}
-          </h3>
-          <p className={`text-xs font-semibold mt-1 truncate ${accent ? "text-blue-100" : "text-slate-500"}`}>{hint}</p>
+          <p
+            title={hintTooltip || (typeof hint === "string" ? hint : undefined)}
+            className={`text-xs font-semibold ${badges ? "mt-1.5" : "mt-2"} leading-snug break-words cursor-default ${hintClass}`}
+          >
+            {hint}
+          </p>
         </div>
-        <div className={`p-3 rounded-xl shadow-sm flex-shrink-0 ${accent ? "bg-white/15" : "bg-blue-100"}`}>
-          <Icon className={`w-5 h-5 ${accent ? "text-white" : "text-blue-600"}`} />
+        <div className={`p-2.5 sm:p-3 rounded-xl shadow-sm flex-shrink-0 self-start ${iconWrap}`}>
+          <Icon className={`w-5 h-5 ${iconClass}`} />
         </div>
       </div>
     </div>

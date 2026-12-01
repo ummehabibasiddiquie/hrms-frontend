@@ -32,7 +32,7 @@ const MultiSelectWithCheckbox = ({
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [showTooltip, setShowTooltip] = useState(false);
-  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0 });
+  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0, maxHeight: 320, openUp: false });
   const dropdownRef = useRef(null);
   const searchInputRef = useRef(null);
   const buttonRef = useRef(null);
@@ -48,43 +48,58 @@ const MultiSelectWithCheckbox = ({
       }
     };
     
-    const handleResize = () => {
-      if (isOpen) {
-        setIsOpen(false);
-        setSearchTerm('');
-      }
-    };
-    
     document.addEventListener('mousedown', handleClickOutside);
-
-    window.addEventListener('resize', handleResize);
     
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
-      window.removeEventListener('resize', handleResize);
     };
   }, [isOpen]);
 
   // Focus search input when dropdown opens
   useEffect(() => {
     if (isOpen && searchInputRef.current) {
-      searchInputRef.current.focus();
+      searchInputRef.current.focus({ preventScroll: true });
     }
   }, [isOpen]);
 
-  // Calculate dropdown position when opening
+  // Keep the menu attached to the field while the page or a parent panel scrolls.
   useEffect(() => {
-    if (isOpen && buttonRef.current) {
+    if (!isOpen) return undefined;
+
+    const updatePosition = () => {
+      if (!buttonRef.current) return;
       const rect = buttonRef.current.getBoundingClientRect();
-      // Use viewport coordinates directly since dropdown is fixed positioned
-      
-      
+      const gap = 8;
+      const spaceBelow = window.innerHeight - rect.bottom - gap;
+      const spaceAbove = rect.top - gap;
+      const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(140, Math.min(320, openUp ? spaceAbove : spaceBelow));
+      const width = Math.max(rect.width, 250);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
       setDropdownPosition({
-        top: rect.bottom + 8,
-        left: rect.left,
-        width: rect.width
+        top: openUp ? undefined : rect.bottom + gap,
+        bottom: openUp ? window.innerHeight - rect.top + gap : undefined,
+        left,
+        width: rect.width,
+        maxHeight,
+        openUp
       });
-    }
+    };
+
+    const handleScroll = (event) => {
+      if (dropdownRef.current && event.target instanceof Node && dropdownRef.current.contains(event.target)) {
+        return;
+      }
+      updatePosition();
+    };
+
+    updatePosition();
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', updatePosition);
+    };
   }, [isOpen]);
 
   // Filter options based on search term
@@ -215,12 +230,14 @@ const MultiSelectWithCheckbox = ({
       {isOpen && !disabled && createPortal(
         <div 
           ref={dropdownRef}
-          className="fixed bg-white rounded-lg shadow-2xl border-2 border-blue-400 py-1 max-h-80 overflow-hidden flex flex-col min-w-[250px]"
+          className="fixed bg-white rounded-lg shadow-2xl border-2 border-blue-400 py-1 overflow-y-auto flex flex-col min-w-[250px]"
           style={{
             zIndex: 99999,
-            top: `${dropdownPosition.top}px`,
+            top: dropdownPosition.openUp ? 'auto' : `${dropdownPosition.top}px`,
+            bottom: dropdownPosition.openUp ? `${dropdownPosition.bottom}px` : 'auto',
             left: `${dropdownPosition.left}px`,
-            width: `${dropdownPosition.width}px`
+            width: `${dropdownPosition.width}px`,
+            maxHeight: `${dropdownPosition.maxHeight}px`
           }}
         >
           {/* Search Input */}
@@ -262,7 +279,7 @@ const MultiSelectWithCheckbox = ({
 
           {/* Options List */}
           <div 
-            className="overflow-y-auto max-h-60"
+            className="overflow-y-auto flex-1 min-h-0"
             onWheel={(e) => e.stopPropagation()}
             onTouchMove={(e) => e.stopPropagation()}
           >

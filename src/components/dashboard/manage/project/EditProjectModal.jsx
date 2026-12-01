@@ -3,6 +3,7 @@ import { Briefcase, X, Upload, XCircle, User, Users } from "lucide-react";
 import { log, logError } from "../../../../config/environment";
 import SearchableSelect from "../../../common/SearchableSelect";
 import MultiSelectWithCheckbox from "../../../common/MultiSelectWithCheckbox";
+import ProjectSopLinksEditor from "./ProjectSopLinksEditor";
 
 const EditProjectModal = ({
 	project,
@@ -23,6 +24,8 @@ const EditProjectModal = ({
 }) => {
 	const fileInputRef = useRef(null);
 	const [editProject, setEditProject] = useState(null);
+	// Fill the form once per opened project; later parent updates must not wipe unsaved edits.
+	const initializedForRef = useRef(undefined);
 
 	// Debug incoming props at component level
 	console.log('[EditProjectModal] ========== COMPONENT RENDER ==========');
@@ -40,7 +43,12 @@ const EditProjectModal = ({
 		console.log('[EditProjectModal] project.name:', project?.name);
 		console.log('[EditProjectModal] project.project_name:', project?.project_name);
 		
+		const openedProjectId = project?.id ?? project?.project_id ?? null;
+		if (project && Object.keys(project).length > 0 && initializedForRef.current === openedProjectId) {
+			return;
+		}
 		if (project && Object.keys(project).length > 0) {
+			initializedForRef.current = openedProjectId;
 			console.log('[EditProjectModal] ========== INITIALIZING EDIT PROJECT ==========');
 			console.log('[EditProjectModal][DEBUG] Incoming project prop:', project);
 			console.log('[EditProjectModal][DEBUG] Incoming projectManagers prop:', projectManagers);
@@ -163,6 +171,9 @@ const EditProjectModal = ({
 				description: project.description || project.project_description || "",
 			requires_ai_evaluation: project.requires_ai_evaluation ?? false,
 			requires_duplicate_check: project.requires_duplicate_check ?? false,
+			sopLinks: Array.isArray(project.sopLinks)
+				? project.sopLinks
+				: Array.isArray(project.sop_links) ? project.sop_links : [],
 		};
 
 		console.log('[EditProjectModal][DEBUG] newProject state to set:', newProject);
@@ -583,6 +594,12 @@ const EditProjectModal = ({
 							</div>
 						)}
 					</div>
+
+					<ProjectSopLinksEditor
+						value={editProject.sopLinks || []}
+						onChange={(links) => setEditProject(prev => ({ ...prev, sopLinks: links }))}
+						disabled={isSubmitting}
+					/>
 				</div>
 			</div>
 			<div className="p-4 border-t border-slate-200 bg-white flex justify-end gap-3">

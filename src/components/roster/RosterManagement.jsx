@@ -43,6 +43,11 @@ import {
   isRosterEditable,
   isRosterLocked,
   getRosterLockMessage,
+  getPendingApprovalWeekNumbers,
+  isWeekPendingApproval,
+  getPendingApprovalWeekMessage,
+  getWeeksInMonth,
+  toDateOnlyString,
 } from "../../utils/rosterUtils";
 import LoadingSpinner from "../common/LoadingSpinner";
 import { MonthYearPicker } from "../common/CustomCalendar";
@@ -525,7 +530,8 @@ const RosterManagement = () => {
   // Team week is the main manage view — migrate old ?subtab=calendar links
   useEffect(() => {
     if (view === "calendar") setView("team_week");
-  }, [view, setView]);
+    if (view === "submissions" && !canManageRoster) setView("team_week");
+  }, [view, setView, canManageRoster]);
 
   // Soft refresh when window regains focus (once per focus, not on every render)
   useEffect(() => {
@@ -619,8 +625,8 @@ const RosterManagement = () => {
 
   const handleResetRegenerate = () => {
     setConfirmAction({
-      title: "Reset & Regenerate (All)",
-      message: `This will deactivate all rosters for ${formatMonthYearLabel(monthYear)}, clear Pending/Approved/Rejected request history for the month, and regenerate. Continue?`,
+      title: "Reset & Regeneraate (All)",
+      message: `This will dectivate all rosters for ${formatMonthYearLabel(monthYear)}, clear Pending/Approved/Rejected request history for the month, and regenerate. Continue?`,
       destructive: true,
       onConfirm: () =>
         runAction("reset", async () => {
@@ -741,7 +747,7 @@ const RosterManagement = () => {
     }
     setConfirmAction({
       title: "Submit roster edits for approval",
-      message: `Submit ${draftPendingCount} saved change(s) for ${formatMonthYearLabel(monthYear)}? Each week you edited will go for approval. After approve, only those weeks are mailed.`,
+      message: `Submit ${draftPendingCount} saved change(s) for ${formatMonthYearLabel(monthYear)}? Each week you edited will go for approval. Roster email is not sent on approve — use Send email on that week tab.`,
       onConfirm: () =>
         runAction("submit-edits", async () => {
           const res = await submitRosterBatch({
@@ -752,7 +758,7 @@ const RosterManagement = () => {
     });
   };
 
-  const handleTeamCellClick = ({ roster, day }) => {
+  const handleTeamCellClick = ({ roster, day, weekNumber }) => {
     if (!canManageRoster || !roster) return;
     if (monthCalendarLocked || isRosterLocked(roster)) {
       toast.error(
@@ -762,10 +768,26 @@ const RosterManagement = () => {
       );
       return;
     }
-    if ((roster.status || "") === "Pending Approval") {
-      toast.error("This roster is pending approval and cannot be edited.");
+
+    let wn = weekNumber != null ? Number(weekNumber) : null;
+    if (wn == null) {
+      const dateStr = toDateOnlyString(day?.roster_date);
+      const week = getWeeksInMonth(monthYear).find((w) =>
+        (w.dates || []).some((d) => d.dateStr === dateStr)
+      );
+      wn = week?.week_number ?? null;
+    }
+
+    const pendingWeeks = getPendingApprovalWeekNumbers(
+      monthPendingAll,
+      roster.roster_month_id,
+      monthYear
+    );
+    if (wn != null && isWeekPendingApproval(pendingWeeks, wn)) {
+      toast.error(getPendingApprovalWeekMessage(wn));
       return;
     }
+
     const rosterReadOnly =
       roster.access_mode === "read_only" || !isRosterEditable(roster, false);
     if (!isRosterEditable(roster, rosterReadOnly)) {
@@ -776,35 +798,21 @@ const RosterManagement = () => {
     setEditorDay(day);
   };
 
-  const handleEmailApprovedWeeks = (locks = weekLocks) => {
-    const weeks = (locks || []).filter((l) => l?.week_number != null);
-    if (!weeks.length) {
-      toast.error(
-        "No approved week to email. Approve roster requests first; only that week is mailed."
-      );
-      return;
-    }
-    const labels = weeks.map((w) => `Week ${w.week_number}`).join(", ");
+  const handleEmailWeek = (weekNumber) => {
+    const wn = Number(weekNumber);
+    if (!Number.isFinite(wn) || wn <= 0) return;
     setConfirmAction({
-      title: "Email approved week roster",
-      message: `Send the roster mail only for ${labels} of ${formatMonthYearLabel(monthYear)}? Other weeks will not be emailed.`,
+      title: `Send Week ${wn} roster email`,
+      message: `Send the roster mail only for Week ${wn} of ${formatMonthYearLabel(monthYear)}? Other weeks will not be emailed.`,
       onConfirm: () =>
-        runAction("email-weeks", async () => {
-          let sent = 0;
-          let lastError = "";
-          for (const w of weeks) {
-            try {
-              const res = await emailRosterWeek({
-                month_year: monthYear,
-                week_number: w.week_number,
-              });
-              if ((res.data?.weekly_roster_emails || []).some((e) => e.sent)) sent += 1;
-            } catch (err) {
-              lastError = err?.response?.data?.message || err.message || lastError;
-            }
-          }
-          if (sent) toast.success(`Emailed approved ${labels}`);
-          else toast.error(lastError || "Weekly roster email was not sent");
+        runAction(`email-week-${wn}`, async () => {
+          const res = await emailRosterWeek({
+            month_year: monthYear,
+            week_number: wn,
+          });
+          const sent = (res.data?.weekly_roster_emails || []).some((e) => e.sent);
+          if (sent) toast.success(`Week ${wn} roster email sent`);
+          else toast.error(res.message || "Weekly roster email was not sent");
         }),
     });
   };
@@ -814,7 +822,7 @@ const RosterManagement = () => {
 
   const tabs = [
     { id: "team_week", label: "Roster Calendar" },
-    { id: "submissions", label: "My Submissions" },
+    ...(canManageRoster ? [{ id: "submissions", label: "My Submissions" }] : []),
     ...(canApproveRoster ? [{ id: "approval", label: "Approval Queue" }] : []),
     { id: "holidays", label: "Holiday Master" },
   ];
@@ -847,7 +855,7 @@ const RosterManagement = () => {
           bordered={false}
         />
 
-        {view === "submissions" && (
+        {view === "submissions" && canManageRoster && (
           <div className="p-4">
             <RosterSubmissionTracker
               variant="manager"
@@ -1087,7 +1095,7 @@ const RosterManagement = () => {
           {weekLocks.length > 0 && !monthCalendarLocked && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 space-y-1">
               <p className="text-xs font-semibold text-amber-900">
-                Locked weeks — open a week tab below to email or unlock it
+                Locked weeks — open a week tab below to send that week's email or unlock it
               </p>
               {weekLocks.map((lock) => (
                 <p key={lock.week_number} className="text-xs text-amber-800">
@@ -1122,6 +1130,7 @@ const RosterManagement = () => {
               monthYear={monthYear}
               rosters={teamWeekRosters}
               employees={filteredEmployees}
+              searchActive={Boolean(employeeSearch.trim())}
               pendingRequests={monthPendingAll}
               monthCalendarLocked={monthCalendarLocked}
               weekLocks={weekLocks}
@@ -1136,13 +1145,8 @@ const RosterManagement = () => {
               }
               onUnlockWeek={(weekNumber) => handleUnlockWeek(weekNumber)}
               onLockWeek={(weekNumber) => handleLockWeek(weekNumber)}
-              emailingWeek={actionLoading === "email-weeks"}
-              onEmailWeek={(weekNumber) => {
-                const lock = weekLocks.find(
-                  (l) => Number(l.week_number) === Number(weekNumber)
-                );
-                if (lock) handleEmailApprovedWeeks([lock]);
-              }}
+              emailingWeek={String(actionLoading).startsWith("email-week-")}
+              onEmailWeek={(weekNumber) => handleEmailWeek(weekNumber)}
             />
           )}
         </div>
@@ -1152,14 +1156,31 @@ const RosterManagement = () => {
         isOpen={!!editorDay}
         day={editorDay}
         roster={editorRoster || selectedRoster}
-        readOnly={
-          !canManageRoster ||
-          (editorRoster || selectedRoster)?.access_mode === "read_only" ||
-          !isRosterEditable(editorRoster || selectedRoster, false) ||
-          monthCalendarLocked ||
-          isRosterLocked(editorRoster || selectedRoster) ||
-          ((editorRoster || selectedRoster)?.status || "") === "Pending Approval"
-        }
+        readOnly={(() => {
+          const roster = editorRoster || selectedRoster;
+          if (
+            !canManageRoster ||
+            roster?.access_mode === "read_only" ||
+            !isRosterEditable(roster, false) ||
+            monthCalendarLocked ||
+            isRosterLocked(roster)
+          ) {
+            return true;
+          }
+          const dateStr = toDateOnlyString(editorDay?.roster_date);
+          const week = getWeeksInMonth(monthYear).find((w) =>
+            (w.dates || []).some((d) => d.dateStr === dateStr)
+          );
+          const pendingWeeks = getPendingApprovalWeekNumbers(
+            monthPendingAll,
+            roster?.roster_month_id,
+            monthYear
+          );
+          return (
+            week?.week_number != null &&
+            isWeekPendingApproval(pendingWeeks, week.week_number)
+          );
+        })()}
         onClose={() => {
           setEditorDay(null);
           setEditorRoster(null);

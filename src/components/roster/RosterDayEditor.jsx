@@ -8,6 +8,18 @@ import {
 import { showApiError } from "../../utils/errorMessages";
 import { toDateOnlyString, getRosterLockMessage, isRosterLocked } from "../../utils/rosterUtils";
 
+const LEAVE_ROSTER = "LeaveRoster";
+const LEAVE_UNROSTERED = "LeaveUnrostered";
+
+function isLeaveChoice(dayType) {
+  return dayType === LEAVE_ROSTER || dayType === LEAVE_UNROSTERED || dayType === "Leave";
+}
+
+function leaveChoiceForDay(day) {
+  const flag = day?.leave_is_rostered ?? day?.is_rostered;
+  return Number(flag) === 0 ? LEAVE_UNROSTERED : LEAVE_ROSTER;
+}
+
 const RosterDayEditor = ({
   isOpen,
   onClose,
@@ -34,7 +46,7 @@ const RosterDayEditor = ({
   useEffect(() => {
     if (!isOpen || !day) return;
     const isLeaveDay = day.day_type === "Leave";
-    const proposedType = isLeaveDay ? "Leave" : day.day_type || "Working";
+    const proposedType = isLeaveDay ? leaveChoiceForDay(day) : day.day_type || "Working";
     const wasHalf =
       (day.working_type || "").toLowerCase() === "half" ||
       Number(day.is_half_day) === 1 ||
@@ -114,13 +126,13 @@ const RosterDayEditor = ({
 
   const handleDayUpdate = () => {
     let dayType = dayForm.day_type;
-    if (dayType === "Leave") {
+    if (isLeaveChoice(dayType)) {
       dayType = "Working";
     }
     if (isHolidayDay && dayType === "WeekOff") {
       dayType = "Holiday";
     }
-    if (isHolidayDay && dayType === "Leave") {
+    if (isHolidayDay && isLeaveChoice(dayType)) {
       toast.error(
         "Leave or half day cannot be added on a Holiday. Set Working (day or night) if this person must work."
       );
@@ -150,9 +162,10 @@ const RosterDayEditor = ({
       start_date: coveringLeave ? toDateOnlyString(coveringLeave.start_date) : rosterDate,
       end_date: coveringLeave ? toDateOnlyString(coveringLeave.end_date) : rosterDate,
       reason: coveringLeave?.reason || "",
-      affect_target: leaveForm.affect_target ? 1 : 0,
       is_half_day: leaveForm.is_half_day ? 1 : 0,
-      is_rostered: 1,
+      is_rostered: dayForm.day_type === LEAVE_UNROSTERED ? 0 : 1,
+      affect_target:
+        dayForm.day_type === LEAVE_UNROSTERED ? 0 : leaveForm.affect_target ? 1 : 0,
     };
     if (coveringLeave?.leave_id) {
       submitChange("LEAVE_UPDATE", { ...payload, leave_id: coveringLeave.leave_id });
@@ -163,7 +176,7 @@ const RosterDayEditor = ({
 
   const handleSave = () => {
     if (loading) return;
-    if (dayForm.day_type === "Leave") {
+    if (isLeaveChoice(dayForm.day_type)) {
       handleLeaveSave();
       return;
     }
@@ -206,7 +219,7 @@ const RosterDayEditor = ({
                   person must work. Leave and half day cannot be added here.
                 </p>
               )}
-              {day?.day_type === "Leave" && dayForm.day_type !== "Leave" && (
+              {day?.day_type === "Leave" && !isLeaveChoice(dayForm.day_type) && (
                 <p className="sm:col-span-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                   This day is on leave. Set Day Type to Working (or Week Off) and save to restore it
                   after approval.
@@ -228,13 +241,17 @@ const RosterDayEditor = ({
                       day_type: next,
                       working_hours: next === "Left" ? 0 : dayForm.working_hours,
                     });
+                    if (next === LEAVE_UNROSTERED) {
+                      setLeaveForm((prev) => ({ ...prev, affect_target: false }));
+                    }
                     if (next === "Left") setApplyThroughMonthEnd(true);
                   }}
                   className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2"
                 >
                   <option value="Working">Working</option>
                   <option value="WeekOff">Week Off</option>
-                  {!isHolidayDay && <option value="Leave">Leave</option>}
+                  {!isHolidayDay && <option value={LEAVE_ROSTER}>Leave (Roster)</option>}
+                  {!isHolidayDay && <option value={LEAVE_UNROSTERED}>Leave (Unrostered)</option>}
                   <option value="Left">Left</option>
                   {(isHolidayDay || dayForm.day_type === "Holiday") && (
                     <option value="Holiday">Holiday</option>
@@ -242,7 +259,7 @@ const RosterDayEditor = ({
                 </select>
               </label>
 
-              {dayForm.day_type === "Leave" && !isHolidayDay && (
+              {isLeaveChoice(dayForm.day_type) && !isHolidayDay && (
                 <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
                   <label className="flex items-start gap-2">
                     <input
@@ -258,24 +275,31 @@ const RosterDayEditor = ({
                       </span>
                     </span>
                   </label>
-                  <label className="flex items-start gap-2">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={leaveForm.affect_target}
-                      onChange={(e) => setLeaveForm({ ...leaveForm, affect_target: e.target.checked })}
-                    />
-                    <span className="text-sm text-slate-700">
-                      Affect Target
-                      <span className="block text-xs text-slate-500 font-normal">
-                        Tick to reduce monthly working days and hours. Leave unchecked to keep the full monthly target.
+                  {dayForm.day_type !== LEAVE_UNROSTERED && (
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={leaveForm.affect_target}
+                        onChange={(e) => setLeaveForm({ ...leaveForm, affect_target: e.target.checked })}
+                      />
+                      <span className="text-sm text-slate-700">
+                        Affect Target
+                        <span className="block text-xs text-slate-500 font-normal">
+                          Only for leave told in advance (rostered). Tick to reduce monthly working days and hours.
+                        </span>
                       </span>
-                    </span>
-                  </label>
+                    </label>
+                  )}
+                  {dayForm.day_type === LEAVE_UNROSTERED && (
+                    <p className="text-sm text-slate-600">
+                      Unrostered leave was not told in advance, so it does not affect the monthly target.
+                    </p>
+                  )}
                 </div>
               )}
 
-              {dayForm.day_type !== "Left" && dayForm.day_type !== "Leave" && (
+              {dayForm.day_type !== "Left" && !isLeaveChoice(dayForm.day_type) && (
                 <>
                   <label className="block">
                     <span className="text-sm font-medium text-slate-700">Shift</span>
@@ -327,7 +351,7 @@ const RosterDayEditor = ({
                   className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
                 >
                   <Save className="w-4 h-4" />
-                  {dayForm.day_type === "Leave" ? "Save Leave Request" : "Save Day Change Request"}
+                  {isLeaveChoice(dayForm.day_type) ? "Save Leave Request" : "Save Day Change Request"}
                 </button>
               </div>
             </div>

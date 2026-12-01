@@ -16,6 +16,7 @@ import QAAgentDashboard from '../components/QAAgentDashboard/QAAgentDashboard';
 import AssistantManagerDashboard from '../components/dashboard/AssistantManagerDashboard';
 import AdminDashboard from '../components/dashboard/AdminDashboard';
 import { useAuth } from '../context/AuthContext'; // Updated to use AuthContext
+import { isOperationsRole, isProjectManagerLike } from '../utils/roles';
 import { useDeviceInfo } from '../hooks/useDeviceInfo';
 import { useUserDropdowns } from '../hooks/useUserDropdowns';
 import BillableReportCommon from '../components/common/BillableReport';
@@ -36,10 +37,12 @@ import ErrorMessage from '../components/common/ErrorMessage';
 import AgentTabsNavigation from '../components/AgentDashboard/AgentTabsNavigation';
 import RosterManagement from '../components/roster/RosterManagement';
 import SopLibrary from '../components/sop/SopLibrary';
+import MyProjects from '../components/common/MyProjects';
 import ReportEmails from '../components/dashboard/manage/ReportEmails';
 import MyRoster from '../components/roster/MyRoster';
 import QAHoursTracker from '../components/QAAgentDashboard/QAHoursTracker';
 import QATabsNavigation from '../components/QAAgentDashboard/QATabsNavigation';
+import QAIndividualAuditReport from '../components/QAAgentDashboard/QAIndividualAuditReport';
 import SubTabsBar from '../components/common/SubTabsBar';
 import { dashboardTabUrl, isAnalyticsTab } from '../routes/paths';
 
@@ -59,7 +62,11 @@ const DashboardPage = ({
     user: currentUser, 
     canManageUsers, 
     canManageProjects, 
-    canViewSalary 
+    canViewSalary,
+    canAccessAgentFilesQc,
+    canAccessQaAgentAudit,
+    canAccessQcReportOverview,
+    canManageUserPermissions,
   } = useAuth();
   const { device_id, device_type } = useDeviceInfo();
   const { dropdowns, loadDropdowns } = useUserDropdowns();
@@ -99,8 +106,12 @@ const DashboardPage = ({
       roleText === 'assistant manager' ||
       (roleText.includes('assistant') && !roleText.includes('team leader')));
   const canViewAsAm = isAssistantManager || isTeamLeader;
-  const isProjectManager = roleId === 3 || roleText.includes('project manager');
+  const isProjectManager = isProjectManagerLike(roleId, roleText);
+  const isOperations = isOperationsRole(roleId, roleText);
   const canViewTrackerReport = isQA || canViewAsAm || isProjectManager;
+  const canSeeManageProjects = !isOperations && (isAssistantManager || isQA || canManageProjects);
+  const canSeeManageCategoryAndPermissions =
+    !isOperations && (isSuperAdmin || isAdmin || isProjectManager || isAssistantManager);
   const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'overview');
   const [adminRequests, setAdminRequests] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
@@ -111,7 +122,9 @@ const DashboardPage = ({
   const [error, setError] = useState(null);
   const canAccessRoster = isSuperAdmin || isAdmin || isProjectManager || isAssistantManager || isTeamLeader;
   const canManageReportEmails = isSuperAdmin;
-  const canAccessManage = canManageUsers || canManageProjects || isSuperAdmin || canAccessRoster;
+  // SOP editors use Manage > SOPs; everyone else views SOPs from the main menu.
+  const canManageSops = isSuperAdmin || isAdmin || isProjectManager;
+  const canAccessManage = canManageUsers || canManageProjects || isSuperAdmin || canAccessRoster || isQA;
   const canViewIncentivesTab = isAdmin || userRole === 'FINANCE_HR' || userRole === 'PROJECT_MANAGER' || isSuperAdmin;
   const canViewAdherence = isAdmin || userRole === 'PROJECT_MANAGER' || isQA || isSuperAdmin;
 
@@ -142,15 +155,23 @@ const DashboardPage = ({
     if (activeTab !== 'manage') return;
     const visibleTabs = [
       ...(canManageUsers || isSuperAdmin || isAdmin || isProjectManager ? ['users'] : []),
-      ...(isAssistantManager || canManageProjects ? ['projects', 'afd'] : []),
-      ...(isSuperAdmin || isAdmin || isProjectManager || isAssistantManager ? ['category', 'permissions'] : []),
+      ...(canSeeManageProjects ? ['projects'] : []),
+      ...(!isOperations && (isAssistantManager || canManageProjects) ? ['afd'] : []),
+      ...(canSeeManageCategoryAndPermissions ? ['category'] : []),
+      ...(canManageUserPermissions ? ['permissions'] : []),
       ...(canAccessRoster ? ['roster'] : []),
-      'sops',
+      ...(canManageSops ? ['sops'] : []),
     ];
     if (!visibleTabs.includes(adminActiveTab) && visibleTabs.length > 0) {
       setManageSubTab(visibleTabs[0]);
     }
-  }, [activeTab, adminActiveTab, canManageUsers, isSuperAdmin, isAdmin, isAssistantManager, isProjectManager, canManageProjects, canAccessRoster, canManageReportEmails, setManageSubTab]);
+  }, [activeTab, adminActiveTab, canManageUsers, isSuperAdmin, isAdmin, isAssistantManager, isProjectManager, isQA, canManageProjects, canSeeManageProjects, canSeeManageCategoryAndPermissions, canManageUserPermissions, canAccessRoster, canManageReportEmails, canManageSops, setManageSubTab]);
+
+  useEffect(() => {
+    if (activeTab === 'sops' && canManageSops) {
+      navigate(dashboardTabUrl('manage', { adminTab: 'sops' }), { replace: true });
+    }
+  }, [activeTab, canManageSops, navigate]);
 
   const setDashboardTab = useCallback((tab) => {
     setActiveTab(tab);
@@ -223,7 +244,7 @@ const DashboardPage = ({
     } finally {
       setLoadingManagedProjects(false);
     }
-  }, [currentUser]);
+  }, [currentUser?.user_id]);
 
   // Load users for Manage → Users tab from backend
   // Fallback no-op for handleResolveRequest to prevent ReferenceError
@@ -240,16 +261,18 @@ const DashboardPage = ({
         setError(getFriendlyErrorMessage('User session invalid. Please log in again.'));
         return;
       }
-      if (!dropdowns.designations || dropdowns.designations.length === 0) {
-        await loadDropdowns();
+      let designationList = dropdowns.designations;
+      if (!designationList?.length) {
+        const data = await loadDropdowns();
+        designationList = data?.designations || designationList || [];
       }
       const res = await fetchUsersList(userId, device_id, device_type);
       if (res.status === 200 || res.status === '200') {
         const usersArray = Array.isArray(res.data) ? res.data : [];
         const formatted = usersArray.map(u => {
           let designationName = u.designation || u.designation_name || '';
-          if (!designationName && u.designation_id && dropdowns.designations) {
-            const designationObj = dropdowns.designations.find(
+          if (!designationName && u.designation_id && designationList?.length) {
+            const designationObj = designationList.find(
               d => d.designation_id === u.designation_id || d.id === u.designation_id
             );
             if (designationObj) {
@@ -287,6 +310,7 @@ const DashboardPage = ({
             address: u.user_address || '',
             tenure: u.user_tenure ?? u.tenure ?? '',
             joining_date: u.joining_date ? String(u.joining_date).slice(0, 10) : '',
+            company_joining_date: u.company_joining_date ? String(u.company_joining_date).slice(0, 10) : '',
             profile_picture: u.profile_picture || null,
             is_active: u.is_active ?? 1
           };
@@ -300,7 +324,7 @@ const DashboardPage = ({
     } finally {
       setLoadingManagedUsers(false);
     }
-  }, [currentUser, device_id, device_type, dropdowns.designations, loadDropdowns]);
+  }, [currentUser?.user_id, currentUser?.id, device_id, device_type, loadDropdowns]);
 
   useEffect(() => {
     // Load users ONLY when on the Manage tab AND User Management sub-tab is active AND user has permission
@@ -308,7 +332,7 @@ const DashboardPage = ({
       loadUsers();
     }
     // Load projects for Assistant Manager when switching to projects tab
-    if (activeTab === 'manage' && adminActiveTab === 'projects' && (isAssistantManager || canManageProjects)) {
+    if (activeTab === 'manage' && adminActiveTab === 'projects' && (isAssistantManager || isQA || canManageProjects)) {
       loadProjects();
     }
   }, [activeTab, adminActiveTab, canManageUsers, loadUsers, isAssistantManager, canManageProjects, loadProjects]);
@@ -326,23 +350,20 @@ const DashboardPage = ({
   if (error) {
     return <ErrorMessage message={error} />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || isQA || canViewAsAm) && activeTab === 'tracker_report') {
+  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 8 || isQA || canViewAsAm) && activeTab === 'tracker_report') {
     return <QATrackerReport />;
   }
-  // Team Leaders: no Agent Files & QC Report
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || isQA || isAssistantManager) && activeTab === 'agent_file_report') {
+  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 8) && activeTab === 'qa_hours') {
+    return <QAHoursTracker mode="manager" />;
+  }
+  // Team Leaders do QC like a QA (on agents where they are set as the QA)
+  if (canAccessAgentFilesQc && activeTab === 'agent_file_report') {
     return <QAAgentList />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 4 || roleId === 5) && activeTab === 'qa_agent_audit') {
-    // QA Agent (roleId 5) sees only the Report tab with their own data
-    if (roleId === 5) {
-      const qaAgentName = currentUser?.name || currentUser?.user_name || currentUser?.username || '';
-      return <QAAgentAudit defaultTab="audit_report" hideTabNavigation={true} filterByQAAgent={qaAgentName} />;
-    }
-    // Other roles see both tabs with all data
+  if (canAccessQaAgentAudit && activeTab === 'qa_agent_audit') {
     return <QAAgentAudit />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 4) && activeTab === 'qc_report_overview') {
+  if (canAccessQcReportOverview && activeTab === 'qc_report_overview') {
     return <ManagerQCReportsOverview />;
   }
 
@@ -384,6 +405,8 @@ const DashboardPage = ({
         if (isAdmin || isSuperAdmin || isProjectManager) {
           return <AdminDashboard initialTab="overview" />;
         } else if (canViewAsAm) {
+          // Team Leader's My Report (QA hours) has its own block below
+          if (isTeamLeader && activeTab === 'my_hours') return null;
           return <AssistantManagerDashboard />;
         } else if (isQA) {
           // my_roster / my_hours have dedicated blocks below (main menu, not Analytics)
@@ -433,7 +456,7 @@ const DashboardPage = ({
       {/* User Monthly Report — handled by role dashboards via ?tab=user_monthly_report */}
 
       {/* Agent's Files & QC Report tab for Assistant Manager and QA (not Team Leader) */}
-      {activeTab === 'agent_file_report' && (isAssistantManager || isQA) && (
+      {activeTab === 'agent_file_report' && canAccessAgentFilesQc && (
         <div className="max-w-7xl mx-auto mt-6">
           <QAAgentList />
         </div>
@@ -473,6 +496,7 @@ const DashboardPage = ({
                   id: 'sops',
                   label: 'SOPs',
                   icon: BookOpen,
+                  hidden: !canManageSops,
                 },
                 {
                   id: 'users',
@@ -482,22 +506,22 @@ const DashboardPage = ({
                 {
                   id: 'projects',
                   label: 'Projects & Targets',
-                  hidden: !(isAssistantManager || canManageProjects),
+                  hidden: !canSeeManageProjects,
                 },
                 {
                   id: 'afd',
                   label: 'AFD Management',
-                  hidden: !(isAssistantManager || canManageProjects),
+                  hidden: !canSeeManageProjects,
                 },
                 {
                   id: 'category',
                   label: 'Project Category',
-                  hidden: !(isSuperAdmin || isAdmin || isProjectManager || isAssistantManager),
+                  hidden: !canSeeManageCategoryAndPermissions,
                 },
                 {
                   id: 'permissions',
                   label: 'User Permission',
-                  hidden: !(isSuperAdmin || isAdmin || isProjectManager || isAssistantManager),
+                  hidden: !canManageUserPermissions,
                 },
                 {
                   id: 'roster',
@@ -557,6 +581,26 @@ const DashboardPage = ({
                   potentialAPMs={potentialAPMs}
                   potentialQAs={potentialQAs}
                 />
+              ) : isQA || isAssistantManager ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950">
+                    <p className="text-sm font-bold">Task SOP access</p>
+                    <p className="text-xs mt-0.5">
+                      You can open tasks to add, edit draft, discard, or approve Task SOPs.
+                      Project and task fields stay view-only unless you have project manage permission.
+                    </p>
+                  </div>
+                  <ProjectsManagement
+                    projects={managedProjects}
+                    onUpdateProjects={setManagedProjects}
+                    loading={loadingManagedProjects}
+                    loadProjects={loadProjects}
+                    potentialOwners={potentialOwners}
+                    potentialAPMs={potentialAPMs}
+                    potentialQAs={potentialQAs}
+                    readOnly={true}
+                  />
+                </div>
               ) : (
                 <div className="p-12 text-center">
                   <div className="w-16 h-16 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-4">
@@ -565,20 +609,6 @@ const DashboardPage = ({
                   <h3 className="font-bold text-xl mb-2 text-slate-800">View Only Access</h3>
                   <p className="text-slate-600 mb-4">You can view project information but don't have permission to make changes.</p>
                   <p className="text-sm text-slate-500">Contact your administrator if you need edit access.</p>
-                  
-                  {/* Show read-only view */}
-                  <div className="mt-8">
-                    <ProjectsManagement
-                      projects={managedProjects}
-                      onUpdateProjects={setManagedProjects}
-                      loading={loadingManagedProjects}
-                      loadProjects={loadProjects}
-                      potentialOwners={potentialOwners}
-                      potentialAPMs={potentialAPMs}
-                      potentialQAs={potentialQAs}
-                      readOnly={true}
-                    />
-                  </div>
                 </div>
               )
             )}
@@ -591,7 +621,7 @@ const DashboardPage = ({
               <ProjectCategory />
             )}
             
-            {adminActiveTab === 'permissions' && (
+            {adminActiveTab === 'permissions' && canManageUserPermissions && (
               <UserTrackingView />
             )}
 
@@ -599,7 +629,7 @@ const DashboardPage = ({
               <RosterManagement />
             )}
 
-            {adminActiveTab === 'sops' && (
+            {adminActiveTab === 'sops' && canManageSops && (
               <SopLibrary />
             )}
           </div>
@@ -613,7 +643,9 @@ const DashboardPage = ({
         </div>
       )}
 
-      {activeTab === 'sops' && (
+      {activeTab === 'my_projects' && (isQA || isTeamLeader) && <MyProjects />}
+
+      {activeTab === 'sops' && !canManageSops && (
         <div className="max-w-7xl mx-auto mt-2">
           <SopLibrary />
         </div>
@@ -625,7 +657,7 @@ const DashboardPage = ({
         </div>
       )}
 
-      {activeTab === 'my_hours' && isQA && (
+      {activeTab === 'my_hours' && (isQA || isTeamLeader) && (
         <div className="max-w-7xl mx-auto mt-2">
           <QAHoursTracker mode="self" />
         </div>

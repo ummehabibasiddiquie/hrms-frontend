@@ -15,6 +15,7 @@
 
 import { createContext, useState, useContext, useMemo, useEffect } from "react";
 import { ROUTES } from "../routes/paths";
+import { isOperationsRole, isProjectManagerLike } from "../utils/roles";
 
 // Create Auth Context
 const AuthContext = createContext();
@@ -186,9 +187,8 @@ export const AuthProvider = ({ children }) => {
       roleName === 'admin' ||
       roleName === 'super admin';
     
-    const isProjectManager = 
-      roleId === 3 || 
-      roleName.includes('project manager');
+    const isProjectManager = isProjectManagerLike(roleId, roleName);
+    const isOperations = isOperationsRole(roleId, roleName);
     
     const isTeamLeader =
       roleId === 7 ||
@@ -204,10 +204,27 @@ export const AuthProvider = ({ children }) => {
       );
 
     // Calculate permissions
+    const hasQcFlag = Number(user.qc_permission) === 1;
+    const hasAuditFlag = Number(user.audit_permission) === 1;
+    const hasQcOverviewFlag =
+      Number(user.qc_overview_permission) === 1 ||
+      user.qc_overview_permission === true ||
+      user.qc_overview_permission === "1";
+    const isQA =
+      roleId === 5 ||
+      roleName === "qa";
+
     const calculatedPermissions = {
       isTeamLeader,
+      isOperations,
       isReadOnly: isTeamLeader,
       canViewAsAssistantManager: isAssistantManager || isTeamLeader,
+      // Only QA keeps Agent Files & QC by role. Everyone else needs qc_permission.
+      canAccessAgentFilesQc: isQA || hasQcFlag,
+      // Only permission holders get manager QA Agent Audit. QA still sees their own audit report in QA screens.
+      canAccessQaAgentAudit: hasAuditFlag,
+      canAccessQcReportOverview: hasQcOverviewFlag,
+      canManageUserPermissions: isAdmin,
       // Can create/manage users - based on user_creation_permission flag
       canManageUsers:
         !isTeamLeader && (
@@ -216,17 +233,19 @@ export const AuthProvider = ({ children }) => {
         roleId === 1 ||
         roleId === 2 ||
         roleId === 3 ||
+        roleId === 8 ||
         isAdmin ||
         isProjectManager),
 
       // Can create/manage projects - based on project_creation_permission flag OR role
       // Accessible to: Admin (1), Project Manager (3), Assistant Manager (4)
       canManageProjects:
-        !isTeamLeader && (
+        !isTeamLeader &&
+        !isOperations && (
         user.project_creation_permission === 1 ||
         user.project_creation_permission === "1" ||
         roleId === 1 ||  // Admin
-        roleId === 3 ||  // Project Manager  
+        roleId === 3 ||  // Project Manager
         roleId === 4 ||  // Assistant Manager - EXPLICIT CHECK
         isAdmin ||
         isProjectManager ||
@@ -242,6 +261,7 @@ export const AuthProvider = ({ children }) => {
         String(user.role_name || "").toLowerCase() === "admin" ||
         String(user.role_name || "").toLowerCase() === "super admin" ||
         String(user.role_name || "").toLowerCase() === "project manager" ||
+        String(user.role_name || "").toLowerCase() === "operations" ||
         String(user.user_role || "").toUpperCase() === "FINANCE_HR",
     };
 

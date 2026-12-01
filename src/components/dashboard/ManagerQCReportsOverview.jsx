@@ -1,4 +1,4 @@
-/**
+﻿/**
  * File: ManagerQCReportsOverview.jsx
  * Description: Manager/Admin comprehensive view of all QC activities and reports
  */
@@ -13,39 +13,197 @@ import {
   AlertCircle,
   User,
   Calendar,
-  Search,
+  UserCheck,
   Download,
   BarChart3,
-  Users,
   RefreshCw,
   ChevronDown,
   ChevronUp,
   Clock,
   X,
-  AlertTriangle
+  AlertTriangle,
+  Briefcase,
+  ListTodo
 } from 'lucide-react';
 import api from '../../services/api';
 import { toast } from 'react-hot-toast';
 import LoadingSpinner from '../common/LoadingSpinner';
 import ErrorMessage from '../common/ErrorMessage';
 import { DateRangePicker } from '../common/CustomCalendar';
+import SearchableSelect from '../common/SearchableSelect';
 import { exportToCSV } from '../../utils/csvExport';
-import { formatISTDateTimeParts } from "../../utils/dateTimeIST";
+import { formatISTDateISO, formatISTDateMedium, formatISTDateTimeParts, formatISTTime, getISTParts, todayISTISO } from "../../utils/dateTimeIST";
+import { getErrorIdentity, enrichErrorListFromFile } from "../../utils/qcErrorIdentity";
 
-const formatLocalDate = (date) => {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+const recordAgentKey = (record) => String(record?.agent_id || record?.user_id || record?.agent_name || "");
+const recordQcKey = (record) => String(record?.qa_user_id || record?.qa_agent_name || record?.qc_name || "");
+const recordProjectKey = (record) => String(record?.project_id || record?.project_name || "");
+const recordTaskKey = (record) => String(record?.task_id || record?.task_name || "");
+
+const uniqueOptions = (records, keyFn, labelFn) => {
+  const map = new Map();
+  records.forEach((record) => {
+    const value = keyFn(record);
+    if (!value) return;
+    if (!map.has(value)) map.set(value, labelFn(record) || "Unknown");
+  });
+  return [...map.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+};
+
+const toDayISO = (value) => {
+  if (value == null || value === "") return "";
+  const raw = String(value).trim();
+  const ymd = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+  return formatISTDateISO(raw, "");
 };
 
 const getDefaultDateRange = () => {
-  const today = new Date();
+  const today = todayISTISO() || formatISTDateISO(new Date(), "");
+  const parts = getISTParts(today) || getISTParts(new Date());
+  const monthStart = parts
+    ? `${parts.year}-${String(parts.month).padStart(2, "0")}-01`
+    : today;
   return {
-    startDate: formatLocalDate(new Date(today.getFullYear(), today.getMonth(), 1)),
-    endDate: formatLocalDate(today),
+    startDate: monthStart,
+    endDate: today,
   };
 };
+
+const isDateOnlyValue = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || "").trim());
+
+const CompactDateCell = ({ value, showTime = true }) => {
+  const parts = getISTParts(value);
+  if (!value || !parts) {
+    return <span className="text-xs text-slate-400">—</span>;
+  }
+  const isMidnight = parts.hours === 0 && parts.minutes === 0 && parts.seconds === 0;
+  const includeTime = showTime && !isDateOnlyValue(value) && !isMidnight;
+  return (
+    <div className="leading-tight">
+      <div className="text-xs font-semibold text-slate-800 whitespace-nowrap">
+        {formatISTDateMedium(value)}
+      </div>
+      {includeTime ? (
+        <div className="text-[10px] text-slate-500 whitespace-nowrap">
+          {formatISTTime(value)}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+const qcEvalDate = (record) => record?.created_at || record?.evaluation_date || record?.updated_at;
+const qcWorkDate = (record) => record?.date_of_file_submission || record?.work_date_only;
+
+/** Agent upload time stored in the Cloudinary file URL (`/v<unix>/` or a 13-digit suffix). */
+const fileUploadedAt = (fileUrl) => {
+  const raw = String(fileUrl || "");
+  const version = raw.match(/\/v(\d{9,11})\//);
+  if (version) {
+    const uploaded = new Date(Number(version[1]) * 1000);
+    if (!Number.isNaN(uploaded.getTime())) return uploaded.toISOString();
+  }
+  const millis = raw.match(/_(\d{13})(?:\D|$)/);
+  if (millis) {
+    const uploaded = new Date(Number(millis[1]));
+    if (!Number.isNaN(uploaded.getTime())) return uploaded.toISOString();
+  }
+  return null;
+};
+
+const reworkEvalAt = (row) => {
+  if (!isCompletedQcStatus(row?.rework_file_qc_status) && !hasStoredScore(row?.rework_qc_score)) return null;
+  return row?.updated_at || null;
+};
+
+const correctionEvalAt = (row) => {
+  if (!isCompletedQcStatus(row?.correction_file_qc_status) && !hasStoredScore(row?.correction_qc_score)) return null;
+  return row?.updated_at || null;
+};
+
+const reworkFileAt = (row) => row?.file_submitted_at || fileUploadedAt(row?.rework_file_path);
+const correctionFileAt = (row) => row?.file_submitted_at || fileUploadedAt(row?.correction_file_path);
+
+const isPendingQcStatus = (status) => String(status || "").toLowerCase() === "pending";
+const isCompletedQcStatus = (status) => String(status || "").toLowerCase() === "completed";
+const hasStoredScore = (score) => score != null && score !== "";
+const Dash = () => <span className="text-xs text-slate-400">-</span>;
+
+const isReworkQcSubmitted = (r) => (
+  isCompletedQcStatus(r?.rework_file_qc_status) ||
+  String(r?.rework_status || "").toLowerCase() === "completed" ||
+  hasStoredScore(r?.rework_qc_score)
+);
+
+const isCorrectionQcSubmitted = (c) => (
+  isCompletedQcStatus(c?.correction_file_qc_status) ||
+  String(c?.correction_status || "").toLowerCase() === "completed" ||
+  hasStoredScore(c?.correction_qc_score)
+);
+
+const getReworkCycleState = (r) => {
+  if (isReworkQcSubmitted(r)) return "done";
+  if (r?.rework_file_path || isPendingQcStatus(r?.rework_file_qc_status)) return "awaiting_qc";
+  return "awaiting_agent";
+};
+
+const getCorrectionCycleState = (c) => {
+  if (isCorrectionQcSubmitted(c)) return "done";
+  if (c?.correction_file_path || isPendingQcStatus(c?.correction_file_qc_status)) return "awaiting_qc";
+  return "awaiting_agent";
+};
+
+const statusBadgeClass = (label) => {
+  const status = String(label || "").toLowerCase();
+  if (status === "rework") return "bg-red-100 text-red-700";
+  if (status === "correction") return "bg-yellow-100 text-yellow-700";
+  return "bg-green-100 text-green-700";
+};
+
+const CycleStatusBadge = ({ state, doneLabel, awaitingAgentLabel }) => {
+  if (state === "done") {
+    const label = doneLabel || "Completed";
+    return (
+      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusBadgeClass(label)}`}>
+        {label}
+      </span>
+    );
+  }
+  if (state === "awaiting_qc") {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-100 text-amber-700">
+        Awaiting QC
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 text-slate-600">
+      {awaitingAgentLabel || "Awaiting agent file"}
+    </span>
+  );
+};
+
+const dayInRange = (value, startDate, endDate) => {
+  const day = toDayISO(value);
+  if (!day) return false;
+  const from = toDayISO(startDate);
+  const to = toDayISO(endDate);
+  if (from && day < from) return false;
+  if (to && day > to) return false;
+  return true;
+};
+
+/** Keep a row only when its work date is inside the selected range. */
+const recordMatchesDateRange = (record, startDate, endDate) => {
+  if (!startDate && !endDate) return true;
+  return dayInRange(qcWorkDate(record), startDate, endDate);
+};
+
+const getVisibleReworks = (record) => [...(record.qc_rework || [])];
+const getVisibleCorrections = (record) => [...(record.qc_correction || [])];
 
 const ManagerQCReportsOverview = () => {
   const { user } = useAuth();
@@ -78,13 +236,51 @@ const ManagerQCReportsOverview = () => {
   
   // Filters — default to current month (1st through today)
   const defaultDateRange = getDefaultDateRange();
-  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedAgent, setSelectedAgent] = useState('');
+  const [selectedQc, setSelectedQc] = useState('');
+  const [selectedProject, setSelectedProject] = useState('');
+  const [selectedTask, setSelectedTask] = useState('');
   const [startDate, setStartDate] = useState(defaultDateRange.startDate);
   const [endDate, setEndDate] = useState(defaultDateRange.endDate);
 
   const qcPagination = useClientPagination(filteredRecords, {
-    resetKeys: [searchTerm, startDate, endDate],
+    resetKeys: [selectedAgent, selectedQc, selectedProject, selectedTask, startDate, endDate],
   });
+
+  const matchesPeople = (record) => {
+    if (selectedAgent && recordAgentKey(record) !== selectedAgent) return false;
+    if (selectedQc && recordQcKey(record) !== selectedQc) return false;
+    return true;
+  };
+
+  const agentOptions = useMemo(
+    () => uniqueOptions(qcRecords, recordAgentKey, (record) => record.agent_name),
+    [qcRecords]
+  );
+  const qcOptions = useMemo(
+    () => uniqueOptions(qcRecords, recordQcKey, (record) => record.qa_agent_name || record.qc_name),
+    [qcRecords]
+  );
+  const projectOptions = useMemo(
+    () => uniqueOptions(
+      qcRecords.filter(matchesPeople),
+      recordProjectKey,
+      (record) => record.project_name
+    ),
+    [qcRecords, selectedAgent, selectedQc]
+  );
+  const taskOptions = useMemo(
+    () => uniqueOptions(
+      qcRecords.filter((record) => {
+        if (!matchesPeople(record)) return false;
+        if (selectedProject && recordProjectKey(record) !== selectedProject) return false;
+        return true;
+      }),
+      recordTaskKey,
+      (record) => record.task_name
+    ),
+    [qcRecords, selectedAgent, selectedQc, selectedProject]
+  );
 
 
   // Fetch QC history data
@@ -101,9 +297,16 @@ const ManagerQCReportsOverview = () => {
         });
         
         if (response.data?.status === 200) {
-          const records = response.data.data?.records || [];
-          setQcRecords(records);
-          setFilteredRecords(records);
+          const records = (response.data.data?.records || []).map((record) => ({
+            ...record,
+            id: record.id ?? record.qc_record_id,
+            qa_agent_name: record.qa_agent_name || record.qc_name,
+            qc_rework: record.qc_rework || [],
+            qc_correction: record.qc_correction || [],
+          }));
+          const unique = [...new Map(records.map((record) => [record.id, record])).values()];
+          setQcRecords(unique);
+          setFilteredRecords(unique);
         } else {
           setError('Failed to fetch QC history');
         }
@@ -122,58 +325,26 @@ const ManagerQCReportsOverview = () => {
   // Apply filters
   useEffect(() => {
     applyFilters();
-  }, [searchTerm, startDate, endDate, qcRecords]);
+  }, [selectedAgent, selectedQc, selectedProject, selectedTask, startDate, endDate, qcRecords]);
 
   const applyFilters = () => {
     let filtered = [...qcRecords];
 
-    // Search filter - searches across all table fields
-    if (searchTerm) {
-      const searchLower = searchTerm.toLowerCase();
-      filtered = filtered.filter(record => {
-        const { types: errorTypes } = getErrorTypes(record.error_list);
-        const errorTypesString = errorTypes.join(' ').toLowerCase();
-        return (
-          record.agent_name?.toLowerCase().includes(searchLower) ||
-          record.assistant_manager_name?.toLowerCase().includes(searchLower) ||
-          record.team_name?.toLowerCase().includes(searchLower) ||
-          record.project_name?.toLowerCase().includes(searchLower) ||
-          record.task_name?.toLowerCase().includes(searchLower) ||
-          record.qa_agent_name?.toLowerCase().includes(searchLower) ||
-          record.file_record_count?.toString().includes(searchLower) ||
-          record.qc_generated_count?.toString().includes(searchLower) ||
-          getErrorCount(record.error_list).toString().includes(searchLower) ||
-          record.qc_score?.toString().includes(searchLower) ||
-          errorTypesString.includes(searchLower)
-        );
-      });
+    if (selectedAgent) {
+      filtered = filtered.filter((record) => recordAgentKey(record) === selectedAgent);
+    }
+    if (selectedQc) {
+      filtered = filtered.filter((record) => recordQcKey(record) === selectedQc);
+    }
+    if (selectedProject) {
+      filtered = filtered.filter((record) => recordProjectKey(record) === selectedProject);
+    }
+    if (selectedTask) {
+      filtered = filtered.filter((record) => recordTaskKey(record) === selectedTask);
     }
 
-    // Date range filter - applied to Work Date (date_of_file_submission)
     if (startDate || endDate) {
-      filtered = filtered.filter(record => {
-        if (!record.date_of_file_submission) return false;
-        // Use UTC methods to avoid timezone issues
-        const recordDate = new Date(record.date_of_file_submission);
-        const recordDateUTC = new Date(Date.UTC(recordDate.getUTCFullYear(), recordDate.getUTCMonth(), recordDate.getUTCDate()));
-        
-        if (startDate && endDate) {
-          const startParts = startDate.split('-');
-          const endParts = endDate.split('-');
-          const startUTC = new Date(Date.UTC(parseInt(startParts[0]), parseInt(startParts[1]) - 1, parseInt(startParts[2]), 0, 0, 0));
-          const endUTC = new Date(Date.UTC(parseInt(endParts[0]), parseInt(endParts[1]) - 1, parseInt(endParts[2]), 23, 59, 59, 999));
-          return recordDateUTC >= startUTC && recordDateUTC <= endUTC;
-        } else if (startDate) {
-          const startParts = startDate.split('-');
-          const startUTC = new Date(Date.UTC(parseInt(startParts[0]), parseInt(startParts[1]) - 1, parseInt(startParts[2]), 0, 0, 0));
-          return recordDateUTC >= startUTC;
-        } else if (endDate) {
-          const endParts = endDate.split('-');
-          const endUTC = new Date(Date.UTC(parseInt(endParts[0]), parseInt(endParts[1]) - 1, parseInt(endParts[2]), 23, 59, 59, 999));
-          return recordDateUTC <= endUTC;
-        }
-        return true;
-      });
+      filtered = filtered.filter((record) => recordMatchesDateRange(record, startDate, endDate));
     }
 
     setFilteredRecords(filtered);
@@ -272,13 +443,20 @@ const ManagerQCReportsOverview = () => {
     return { types: uniqueTypes, count: errors.length };
   };
 
-  const openErrorModal = (errors, title) => {
-    setErrorModal({ open: true, errors: parseErrors(errors), title });
+  const openErrorModal = (errors, title, fileUrls) => {
+    const parsed = parseErrors(errors);
+    setErrorModal({ open: true, errors: parsed, title });
+    enrichErrorListFromFile(parsed, fileUrls).then((enriched) => {
+      setErrorModal((prev) => (prev.open ? { ...prev, errors: enriched } : prev));
+    });
   };
 
   const handleReset = () => {
     const range = getDefaultDateRange();
-    setSearchTerm('');
+    setSelectedAgent('');
+    setSelectedQc('');
+    setSelectedProject('');
+    setSelectedTask('');
     setStartDate(range.startDate);
     setEndDate(range.endDate);
     setSelectedRecord(null);
@@ -294,15 +472,15 @@ const ManagerQCReportsOverview = () => {
 
       const exportData = filteredRecords.map(record => {
         const { types, count } = getErrorTypes(record.error_list);
-        const evalDate = formatDate(record.created_at);
-        const workDate = formatDate(record.date_of_file_submission);
+        const evalDate = formatDate(qcEvalDate(record));
+        const workDate = formatDate(qcWorkDate(record));
         
         return {
           'Evaluation Date': evalDate.date,
           'Evaluation Time': evalDate.time,
           'Work Date': workDate.date,
           'Work Time': workDate.time,
-          'Team Lead': record.assistant_manager_name || record.team_name || 'N/A',
+          'QA Name': record.qa_agent_name || 'N/A',
           'Agent Name': record.agent_name || 'N/A',
           'Project Name': record.project_name || 'N/A',
           'Task Name': record.task_name || 'N/A',
@@ -310,8 +488,7 @@ const ManagerQCReportsOverview = () => {
           'QC Records': record.qc_generated_count || 0,
           'No. of Errors': count,
           'Final QC Score': `${record.qc_score || 0}%`,
-          'Error Types': types.length > 0 ? types.join(', ') : '-',
-          'QA Name': record.qa_agent_name || 'N/A'
+          'Error Types': types.length > 0 ? types.join(', ') : '-'
         };
       });
 
@@ -329,7 +506,7 @@ const ManagerQCReportsOverview = () => {
         'Evaluation Time': '',
         'Work Date': '',
         'Work Time': '',
-        'Team Lead': '',
+        'QA Name': '',
         'Agent Name': '',
         'Project Name': `Total Projects: ${totalProjects}`,
         'Task Name': '',
@@ -337,8 +514,7 @@ const ManagerQCReportsOverview = () => {
         'QC Records': totalQCRecords,
         'No. of Errors': totalErrors,
         'Final QC Score': `Avg: ${avgScore}%`,
-        'Error Types': '',
-        'QA Name': ''
+        'Error Types': ''
       });
 
       const filename = `QC_Reports_${new Date().toISOString().split('T')[0]}.csv`;
@@ -365,20 +541,18 @@ const ManagerQCReportsOverview = () => {
             const workDt = formatDate(record.date_of_file_submission);
             
             historyData.push({
-              'Type': 'Rework',
+              'Type': rework.rework_count ? `Rework #${rework.rework_count}` : 'Rework',
               'Evaluation Date': evalDt.date,
               'Work Date': workDt.date,
-              'Team Lead': record.assistant_manager_name || 'N/A',
+              'QA Name': record.qa_agent_name || 'N/A',
               'Agent Name': record.agent_name || 'N/A',
               'Project Name': record.project_name || 'N/A',
               'Task Name': record.task_name || 'N/A',
-              'Count': rework.rework_count || '-',
               'Records': rework.file_record_count || 0,
               'QC Records': rework.qc_data_generated_count || 0,
               'No. of Errors': count,
               'Final QC Score': rework.rework_qc_score ? `${rework.rework_qc_score}%` : '-',
-              'Error Type': types.length > 0 ? types.join(', ') : '-',
-              'QA Name': record.qa_agent_name || 'N/A'
+              'Error Type': types.length > 0 ? types.join(', ') : '-'
             });
           });
         }
@@ -390,20 +564,18 @@ const ManagerQCReportsOverview = () => {
             const workDt = formatDate(record.date_of_file_submission);
             
             historyData.push({
-              'Type': 'Correction',
+              'Type': correction.correction_count ? `Correction #${correction.correction_count}` : 'Correction',
               'Evaluation Date': evalDt.date,
               'Work Date': workDt.date,
-              'Team Lead': record.assistant_manager_name || 'N/A',
+              'QA Name': record.qa_agent_name || 'N/A',
               'Agent Name': record.agent_name || 'N/A',
               'Project Name': record.project_name || 'N/A',
               'Task Name': record.task_name || 'N/A',
-              'Count': correction.correction_count || '-',
               'Records': '-',
               'QC Records': '-',
               'No. of Errors': '-',
               'Final QC Score': '-',
-              'Error Type': '-',
-              'QA Name': record.qa_agent_name || 'N/A'
+              'Error Type': '-'
             });
           });
         }
@@ -415,27 +587,25 @@ const ManagerQCReportsOverview = () => {
       }
 
       // Calculate summary
-      const totalRework = historyData.filter(h => h.Type === 'Rework').length;
-      const totalCorrection = historyData.filter(h => h.Type === 'Correction').length;
+      const totalRework = historyData.filter(h => String(h.Type).startsWith('Rework')).length;
+      const totalCorrection = historyData.filter(h => String(h.Type).startsWith('Correction')).length;
       const totalReworkErrors = historyData
-        .filter(h => h.Type === 'Rework' && h['No. of Errors'] !== '-')
+        .filter(h => String(h.Type).startsWith('Rework') && h['No. of Errors'] !== '-')
         .reduce((sum, h) => sum + (parseInt(h['No. of Errors']) || 0), 0);
 
       historyData.push({
         'Type': 'SUMMARY',
         'Evaluation Date': '',
         'Work Date': '',
-        'Team Lead': '',
+        'QA Name': '',
         'Agent Name': '',
         'Project Name': `Total Rework: ${totalRework}`,
         'Task Name': `Total Correction: ${totalCorrection}`,
-        'Count': '',
         'Records': '',
         'QC Records': '',
         'No. of Errors': totalReworkErrors,
         'Final QC Score': '',
-        'Error Type': '',
-        'QA Name': ''
+        'Error Type': ''
       });
 
       const filename = `QC_History_${new Date().toISOString().split('T')[0]}.csv`;
@@ -469,7 +639,18 @@ const ManagerQCReportsOverview = () => {
       const response = await api.post('qc_history_user/consolidated_qc_report', payload);
 
       if (response.data?.status === 200 && response.data?.data?.records) {
-        const records = response.data.data.records;
+        let records = response.data.data.records;
+        const agentLabel = agentOptions.find((option) => option.value === selectedAgent)?.label;
+        const qcLabel = qcOptions.find((option) => option.value === selectedQc)?.label;
+        const projectLabel = projectOptions.find((option) => option.value === selectedProject)?.label;
+        const taskLabel = taskOptions.find((option) => option.value === selectedTask)?.label;
+        records = records.filter((record) => {
+          if (agentLabel && record.agent_name !== agentLabel) return false;
+          if (qcLabel && (record.qa_name || record.qa_agent_name) !== qcLabel) return false;
+          if (projectLabel && record.project_name !== projectLabel) return false;
+          if (taskLabel && record.task_name !== taskLabel) return false;
+          return true;
+        });
         
         if (records.length === 0) {
           toast.dismiss(loadingToast);
@@ -488,7 +669,7 @@ const ManagerQCReportsOverview = () => {
           return {
             'Evaluation Date': evalDate,
             'Work Date': workDate,
-            'Team Lead': record.team_lead || 'N/A',
+            'QA Name': record.qa_name || 'N/A',
             'Agent Name': record.agent_name || 'N/A',
             'Project Name': record.project_name || 'N/A',
             'Task Name': record.task_name || 'N/A',
@@ -496,8 +677,7 @@ const ManagerQCReportsOverview = () => {
             'QC Records': record.qc_records || 0,
             'No. of Errors': record.no_of_errors || 0,
             'Avg QC Score': record.final_qc_score ? `${record.final_qc_score}%` : '0%',
-            'Error Types': errorTypes,
-            'QA Name': record.qa_name || 'N/A'
+            'Error Types': errorTypes
           };
         });
 
@@ -511,7 +691,7 @@ const ManagerQCReportsOverview = () => {
         exportData.push({
           'Evaluation Date': 'SUMMARY',
           'Work Date': '',
-          'Team Lead': '',
+          'QA Name': '',
           'Agent Name': `Total Records: ${totalRecords}`,
           'Project Name': `Total QC Records: ${totalQCRecords}`,
           'Task Name': `Total Errors: ${totalErrors}`,
@@ -519,8 +699,7 @@ const ManagerQCReportsOverview = () => {
           'QC Records': '',
           'No. of Errors': '',
           'Avg QC Score': `${avgScore}%`,
-          'Error Types': '',
-          'QA Name': ''
+          'Error Types': ''
         });
 
         const dateRangeStr = (startDate && endDate) 
@@ -542,9 +721,158 @@ const ManagerQCReportsOverview = () => {
     }
   };
 
+  const errorNameParts = (err) => {
+    const category = String(err?.category || "").trim();
+    const subcategory = String(err?.subcategory || "").trim();
+    if (category || subcategory) {
+      return {
+        category: category || "-",
+        name: subcategory || category || "Unknown error",
+      };
+    }
+    const text = String(err?.error || err?.name || "Unknown error").trim() || "Unknown error";
+    const splitAt = text.indexOf(" - ");
+    if (splitAt > 0) {
+      return {
+        category: text.slice(0, splitAt).trim() || "-",
+        name: text.slice(splitAt + 3).trim() || text,
+      };
+    }
+    return { category: "-", name: text };
+  };
+
+  const errorRecordId = (err) => {
+    const code = String(err?.qc_code || err?.qcCode || "").trim();
+    if (code) return code;
+    if (err?.row != null && String(err.row).trim() !== "") return `Row ${err.row}`;
+    return "";
+  };
+
+  // One row per error in each file that has errors, with the count of that error.
+  // Files with no errors are left out.
+  const handleExportErrorReport = () => {
+    try {
+      if (filteredRecords.length === 0) {
+        toast.error("No data to export");
+        return;
+      }
+
+      const detailRows = [];
+      const summaryMap = new Map();
+
+      filteredRecords.forEach((record) => {
+        const errors = parseErrors(record.error_list);
+        const evalDate = formatDate(qcEvalDate(record));
+        const workDate = formatDate(qcWorkDate(record));
+        const fileRow = {
+          "Evaluation Date": evalDate.date,
+          "Work Date": workDate.date,
+          "QA Name": record.qa_agent_name || "N/A",
+          "Agent Name": record.agent_name || "N/A",
+          "Project Name": record.project_name || "N/A",
+          "Task Name": record.task_name || "N/A",
+          Records: Number(record.file_record_count) || 0,
+          "QC Records": Number(record.qc_generated_count) || 0,
+          "No. of Errors": errors.length,
+          "QC Score": `${record.qc_score || 0}%`,
+        };
+
+        if (!errors.length) return;
+
+        const grouped = new Map();
+        errors.forEach((err) => {
+          const { category, name } = errorNameParts(err);
+          const key = `${category}||${name}`;
+          if (!grouped.has(key)) {
+            grouped.set(key, { category, name, count: 0, identities: [] });
+          }
+          const bucket = grouped.get(key);
+          bucket.count += 1;
+          const identity = errorRecordId(err);
+          if (identity && !bucket.identities.includes(identity)) bucket.identities.push(identity);
+        });
+
+        [...grouped.values()]
+          .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+          .forEach((bucket) => {
+            const recordsWithError = bucket.identities.length || bucket.count;
+            detailRows.push({
+              ...fileRow,
+              "Error Category": bucket.category,
+              Error: bucket.name,
+              "Times in this File": bucket.count,
+              "Records with this Error": recordsWithError,
+            });
+
+            const summaryKey = `${bucket.category}||${bucket.name}`;
+            if (!summaryMap.has(summaryKey)) {
+              summaryMap.set(summaryKey, {
+                category: bucket.category,
+                name: bucket.name,
+                count: 0,
+                records: 0,
+                files: 0,
+              });
+            }
+            const summary = summaryMap.get(summaryKey);
+            summary.count += bucket.count;
+            summary.records += recordsWithError;
+            summary.files += 1;
+          });
+      });
+
+      const blank = {
+        "Evaluation Date": "",
+        "Work Date": "",
+        "QA Name": "",
+        "Agent Name": "",
+        "Project Name": "",
+        "Task Name": "",
+        Records: "",
+        "QC Records": "",
+        "No. of Errors": "",
+        "QC Score": "",
+        "Error Category": "",
+        Error: "",
+        "Times in this File": "",
+        "Records with this Error": "",
+      };
+
+      const summaryRows = [...summaryMap.values()]
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+        .map((stats) => ({
+          ...blank,
+          "Evaluation Date": "ERROR SUMMARY",
+          "Project Name": `${stats.files} file${stats.files === 1 ? "" : "s"}`,
+          "Error Category": stats.category,
+          Error: stats.name,
+          "Times in this File": stats.count,
+          "Records with this Error": stats.records,
+        }));
+
+      if (detailRows.length === 0) {
+        toast.error("No errors in the selected QC records");
+        return;
+      }
+
+      const fileRowCount = detailRows.length;
+      if (summaryRows.length > 0) {
+        detailRows.push({ ...blank }, ...summaryRows);
+      }
+
+      const dateRangeStr = startDate && endDate ? `_${startDate}_to_${endDate}` : "";
+      const filename = `QC_Error_Report${dateRangeStr}_${new Date().toISOString().split("T")[0]}.csv`;
+      exportToCSV(detailRows, filename);
+      toast.success(`Exported ${fileRowCount} rows. Each error shows how many times it appears in that file.`);
+    } catch (err) {
+      console.error("Error report export error:", err);
+      toast.error("Failed to export the error report");
+    }
+  };
+
   if (loading) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-6">
+      <div className="w-full px-3 py-3">
         <LoadingSpinner />
       </div>
     );
@@ -552,7 +880,7 @@ const ManagerQCReportsOverview = () => {
 
   if (error) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-6">
+      <div className="w-full px-3 py-3">
         <ErrorMessage message={error} />
       </div>
     );
@@ -561,18 +889,18 @@ const ManagerQCReportsOverview = () => {
 
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+    <div className="w-full px-3 py-3 space-y-3">
       {/* Header */}
-      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl shadow-lg p-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-white flex items-center gap-3">
-              <BarChart3 className="w-8 h-8" />
+      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl shadow-lg px-4 py-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-lg font-bold text-white flex items-center gap-2">
+              <BarChart3 className="w-5 h-5 shrink-0" />
               QC Reports Overview
             </h1>
-            <p className="text-blue-100 mt-2">Complete view of all QC activities across the organization</p>
+            <p className="text-blue-100 text-sm mt-0.5">Complete view of all QC activities across the organization</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               onClick={handleExportExcel}
               className="px-4 py-2 bg-green-500 hover:bg-green-600 text-white font-bold rounded-lg transition-colors flex items-center gap-2 shadow-md"
@@ -595,6 +923,14 @@ const ManagerQCReportsOverview = () => {
               Consolidated Export
             </button>
             <button
+              onClick={handleExportErrorReport}
+              title="How many times each error appears in each file"
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg transition-colors flex items-center gap-2 shadow-md"
+            >
+              <Download className="w-4 h-4" />
+              Error Report
+            </button>
+            <button
               onClick={handleReset}
               className="px-4 py-2 bg-white hover:bg-blue-50 text-blue-600 font-bold rounded-lg transition-colors flex items-center gap-2"
             >
@@ -606,18 +942,31 @@ const ManagerQCReportsOverview = () => {
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-xl shadow-md p-4 border-2 border-slate-200">
+      <div className="bg-white rounded-xl shadow-md px-3 py-2.5 border border-slate-200">
         <style>{`
           .filter-dropdown-wrapper > div > button {
-            height: 46px !important;
-            min-height: 46px !important;
-            max-height: 46px !important;
+            height: 36px !important;
+            min-height: 36px !important;
+            max-height: 36px !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+          }
+          .filter-dropdown-wrapper > div > button span {
+            white-space: nowrap !important;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .date-range-compact > div {
+            gap: 0.5rem !important;
           }
           .date-range-compact > div > div {
             margin-bottom: 0 !important;
+            min-width: 0;
+            flex: 1 1 0 !important;
+            width: auto !important;
           }
-          .date-range-compact label {
-            margin-bottom: 6px !important;
+          .date-range-compact > label {
+            margin-bottom: 4px !important;
             font-size: 0.75rem !important;
             font-weight: 700 !important;
             text-transform: uppercase !important;
@@ -626,37 +975,115 @@ const ManagerQCReportsOverview = () => {
             align-items: center !important;
             gap: 0.375rem !important;
           }
+          .date-range-compact > div label {
+            display: none !important;
+          }
+          .date-range-compact > div button {
+            height: 36px !important;
+            min-height: 36px !important;
+            padding-left: 0.5rem !important;
+            padding-right: 0.5rem !important;
+          }
         `}</style>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-          {/* Search - searches all fields */}
-          <div>
-            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1.5">
-              <Search className="w-3 h-3 text-blue-600" />
-              Search All Fields
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2.5 items-end">
+          <div className="filter-dropdown-wrapper">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1">
+              <User className="w-3 h-3 text-blue-600" />
+              Agent
             </label>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400 z-10" />
-              <input
-                type="text"
-                placeholder="Search by agent, team lead, project, task, QA, errors, scores..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 border-2 border-slate-300 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-200 outline-none h-[46px]"
-              />
-            </div>
+            <SearchableSelect
+              icon={User}
+              value={selectedAgent}
+              onChange={(value) => {
+                setSelectedAgent(value || '');
+                setSelectedProject('');
+                setSelectedTask('');
+              }}
+              options={agentOptions}
+              placeholder="All agents"
+              isClearable={true}
+              truncate={false}
+            />
           </div>
 
-          {/* Date Range Filter - Applied to Work Date */}
-          <div className="date-range-compact">
-            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1.5">
+          <div className="filter-dropdown-wrapper">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1">
+              <UserCheck className="w-3 h-3 text-blue-600" />
+              QC
+            </label>
+            <SearchableSelect
+              icon={UserCheck}
+              value={selectedQc}
+              onChange={(value) => {
+                setSelectedQc(value || '');
+                setSelectedProject('');
+                setSelectedTask('');
+              }}
+              options={qcOptions}
+              placeholder="All QC"
+              isClearable={true}
+              truncate={false}
+            />
+          </div>
+
+          <div className="filter-dropdown-wrapper">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1">
+              <Briefcase className="w-3 h-3 text-blue-600" />
+              Project
+            </label>
+            <SearchableSelect
+              icon={Briefcase}
+              value={selectedProject}
+              onChange={(value) => {
+                setSelectedProject(value || '');
+                setSelectedTask('');
+              }}
+              options={projectOptions}
+              placeholder="All projects"
+              isClearable={true}
+              truncate={false}
+            />
+          </div>
+
+          <div className="filter-dropdown-wrapper">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1">
+              <ListTodo className="w-3 h-3 text-blue-600" />
+              Task
+            </label>
+            <SearchableSelect
+              icon={ListTodo}
+              value={selectedTask}
+              onChange={(value) => setSelectedTask(value || '')}
+              options={taskOptions}
+              placeholder={selectedProject ? 'All tasks in this project' : 'All tasks'}
+              isClearable={true}
+              truncate={false}
+            />
+          </div>
+
+          {/* Date Range Filter */}
+          <div className="date-range-compact min-w-0">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-1">
               <Calendar className="w-3 h-3 text-blue-600" />
-              Work Date Range
+              Work Date
             </label>
             <DateRangePicker
-              startDate={startDate}
-              endDate={endDate}
-              onStartDateChange={setStartDate}
-              onEndDateChange={setEndDate}
+              startDate={toDayISO(startDate)}
+              endDate={toDayISO(endDate)}
+              onStartDateChange={(value) => {
+                const next = toDayISO(value);
+                setStartDate(next);
+                if (next && endDate && toDayISO(endDate) < next) {
+                  setEndDate(next);
+                }
+              }}
+              onEndDateChange={(value) => {
+                const next = toDayISO(value);
+                setEndDate(next);
+                if (next && startDate && next < toDayISO(startDate)) {
+                  setStartDate(next);
+                }
+              }}
               showClearButton={false}
               noWrapper={true}
               compact={true}
@@ -674,94 +1101,78 @@ const ManagerQCReportsOverview = () => {
           </h3>
         </div>
         <div className="overflow-x-auto">
-          <div className="min-w-max">
-            <table className="w-full">
+          <div>
+            <table className="w-full table-fixed">
               <thead className="bg-gradient-to-r from-blue-600 to-indigo-600 sticky top-0 z-10">
                 <tr>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Evaluation Date</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Work Date</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Team Lead</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Agent Name</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Project Name</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Task Name</th>
-                  <th className="px-3 py-3 text-center text-xs font-bold text-white uppercase tracking-wider">Records</th>
-                  <th className="px-3 py-3 text-center text-xs font-bold text-white uppercase tracking-wider">QC Records</th>
-                  <th className="px-3 py-3 text-center text-xs font-bold text-white uppercase tracking-wider">No. of Errors</th>
-                  <th className="px-3 py-3 text-center text-xs font-bold text-white uppercase tracking-wider">Final QC Score</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">Error Type</th>
-                  <th className="px-3 py-3 text-left text-xs font-bold text-white uppercase tracking-wider">QA Name</th>
-                  <th className="px-3 py-3 text-center text-xs font-bold text-white uppercase tracking-wider">Action</th>
+                  <th className="w-[8%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">Eval Date</th>
+                  <th className="w-[8%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">Work Date</th>
+                  <th className="w-[10%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">QA</th>
+                  <th className="w-[11%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">Agent</th>
+                  <th className="w-[11%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">Project</th>
+                  <th className="w-[13%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">Task</th>
+                  <th className="w-[6%] px-1 py-2 text-center text-xs font-bold text-white uppercase tracking-wider">Records</th>
+                  <th className="w-[6%] px-1 py-2 text-center text-xs font-bold text-white uppercase tracking-wider">QC</th>
+                  <th className="w-[6%] px-1 py-2 text-center text-xs font-bold text-white uppercase tracking-wider">Errors</th>
+                  <th className="w-[7%] px-1 py-2 text-center text-xs font-bold text-white uppercase tracking-wider">Score</th>
+                  <th className="w-[9%] px-2 py-2 text-left text-xs font-bold text-white uppercase tracking-wider">Error Type</th>
+                  <th className="sticky right-0 z-20 w-[88px] px-1 py-2 text-center text-xs font-bold text-white uppercase tracking-wider bg-indigo-600">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {filteredRecords.length === 0 ? (
                   <tr>
-                    <td colSpan="13" className="px-4 py-12 text-center text-slate-500">
+                    <td colSpan="12" className="px-4 py-12 text-center text-slate-500">
                       <FileCheck className="w-12 h-12 text-slate-300 mx-auto mb-3" />
                       <p className="font-bold">No QC records found</p>
                       <p className="text-sm">Try adjusting your filters</p>
                     </td>
                   </tr>
                 ) : (
-                  qcPagination.pagedItems.map((record, index) => (
+                  qcPagination.pagedItems.map((record, index) => {
+                    const visibleReworks = getVisibleReworks(record);
+                    const visibleCorrections = getVisibleCorrections(record);
+                    const hasHistory = visibleReworks.length > 0 || visibleCorrections.length > 0;
+                    const isOpen = selectedRecord?.id === record.id;
+                    return (
                     <React.Fragment key={record.id || index}>
-                    <tr className="hover:bg-slate-50 transition-colors">
-                      {/* Evaluation Date - created_at */}
-                      <td className="px-3 py-3 text-sm text-slate-700">
-                        {(() => {
-                          const dt = formatDate(record.created_at);
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <Calendar className="w-3.5 h-3.5 text-blue-500" />
-                              <div>
-                                <span className="font-medium">{dt.date}</span>
-                                {dt.time && <span className="text-xs text-slate-500 ml-1">{dt.time}</span>}
-                              </div>
-                            </div>
-                          );
-                        })()}
+                    <tr className="group hover:bg-slate-50 transition-colors">
+                      {/* Evaluation Date - original QC */}
+                      <td className="px-2 py-3 whitespace-nowrap">
+                        <CompactDateCell value={qcEvalDate(record)} showTime />
                       </td>
                       
-                      {/* Work Date - date_of_file_submission */}
-                      <td className="px-3 py-3 text-sm text-slate-700">
-                        {(() => {
-                          const dt = formatDate(record.date_of_file_submission);
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <Calendar className="w-3.5 h-3.5 text-green-500" />
-                              <div>
-                                <span className="font-medium">{dt.date}</span>
-                                {dt.time && <span className="text-xs text-slate-500 ml-1">{dt.time}</span>}
-                              </div>
-                            </div>
-                          );
-                        })()}
+                      {/* Work Date - original file */}
+                      <td className="px-2 py-3 whitespace-nowrap">
+                        <CompactDateCell value={qcWorkDate(record)} showTime />
                       </td>
                       
-                      {/* Team Lead - assistant_manager_name */}
-                      <td className="px-3 py-3">
-                        <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold bg-indigo-100 text-indigo-700">
-                          <Users className="w-3 h-3" />
-                          {record.assistant_manager_name || record.team_name || 'N/A'}
+                      {/* QA Name - qa_agent_name */}
+                      <td className="px-2 py-2">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-semibold bg-purple-100 text-purple-700 break-words">
+                          <User className="w-3 h-3 shrink-0" />
+                          <span className="break-words">{record.qa_agent_name || 'N/A'}</span>
                         </span>
                       </td>
                       
                       {/* Agent Name - agent_name */}
-                      <td className="px-3 py-3">
-                        <div className="flex items-center gap-1.5">
-                          <User className="w-3.5 h-3.5 text-blue-600" />
-                          <span className="font-semibold text-slate-800 text-sm">{record.agent_name || 'N/A'}</span>
+                      <td className="px-2 py-2">
+                        <div className="flex items-start gap-1">
+                          <User className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
+                          <span className="font-semibold text-slate-800 text-sm break-words">{record.agent_name || 'N/A'}</span>
                         </div>
                       </td>
                       
                       {/* Project Name - project_name */}
-                      <td className="px-3 py-3 text-sm font-medium text-slate-800">
+                      <td className="px-2 py-2 text-sm font-medium text-slate-800 break-words">
                         {record.project_name || 'N/A'}
                       </td>
                       
                       {/* Task Name - task_name */}
-                      <td className="px-3 py-3 text-sm text-slate-600">
-                        {record.task_name || 'N/A'}
+                      <td className="px-2 py-2 align-top">
+                        <div className="text-sm text-slate-600 whitespace-normal break-words leading-snug">
+                          {record.task_name || 'N/A'}
+                        </div>
                       </td>
                       
                       {/* Records - file_record_count */}
@@ -798,45 +1209,29 @@ const ManagerQCReportsOverview = () => {
                             ? 'bg-yellow-100 text-yellow-700'
                             : 'bg-red-100 text-red-700'
                         }`}>
-                          {record.qc_score || '0'}%
+                          {hasStoredScore(record.qc_score) ? `${record.qc_score}%` : '0%'}
                         </span>
                       </td>
                       
                       {/* Error Type - from error_list */}
-                      <td className="px-3 py-3">
+                      <td className="px-2 py-2 align-top">
                         {(() => {
                           const { types, count } = getErrorTypes(record.error_list);
                           if (count === 0) {
                             return <span className="text-xs text-slate-400">-</span>;
                           }
+                          const hasMore = types.length > 1 || count > 1;
                           return (
                             <div className="flex flex-col gap-1">
-                              {/* Show first 2 error types as badges */}
-                              <div className="flex flex-wrap gap-1">
-                                {types.slice(0, 2).map((type, idx) => (
-                                  <span 
-                                    key={idx} 
-                                    className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700 border border-red-200"
-                                  >
-                                    {type}
-                                  </span>
-                                ))}
-                              </div>
-                              {/* Show summary if more errors exist */}
-                              {types.length > 2 && (
+                              <span className="inline-flex items-start px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700 border border-red-200 whitespace-normal break-words leading-snug">
+                                {types[0]}
+                              </span>
+                              {hasMore && (
                                 <button
-                                  onClick={() => openErrorModal(record.error_list, `All Errors (${count})`)}
-                                  className="text-xs text-blue-600 hover:text-blue-800 font-medium text-left hover:underline"
+                                  onClick={() => openErrorModal(record.error_list, `All Errors (${count})`, [record.qc_file_path, record.whole_file_path, record.tracker_file])}
+                                  className="text-xs text-blue-600 hover:text-blue-800 font-semibold text-left hover:underline"
                                 >
-                                  +{types.length - 2} more error types • View all {count} errors
-                                </button>
-                              )}
-                              {types.length <= 2 && count > types.length && (
-                                <button
-                                  onClick={() => openErrorModal(record.error_list, `All Errors (${count})`)}
-                                  className="text-xs text-blue-600 hover:text-blue-800 font-medium text-left hover:underline"
-                                >
-                                  View all {count} errors
+                                  View
                                 </button>
                               )}
                             </div>
@@ -844,49 +1239,44 @@ const ManagerQCReportsOverview = () => {
                         })()}
                       </td>
                       
-                      {/* QA Name - qa_agent_name */}
-                      <td className="px-3 py-3">
-                        <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold bg-purple-100 text-purple-700">
-                          <User className="w-3 h-3" />
-                          {record.qa_agent_name || 'N/A'}
-                        </span>
-                      </td>
-                      
-                      {/* Expand/Collapse Button */}
-                      <td className="px-3 py-3 text-center">
-                        {(record.qc_rework?.length > 0 || record.qc_correction?.length > 0) && (
-                          <button
-                            onClick={() => setSelectedRecord(selectedRecord?.id === record.id ? null : record)}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-blue-600 transition-colors"
-                            title="View History"
-                          >
-                            {selectedRecord?.id === record.id ? (
-                              <ChevronUp className="w-4 h-4" />
-                            ) : (
-                              <ChevronDown className="w-4 h-4" />
-                            )}
-                          </button>
-                        )}
+                      <td className="sticky right-0 z-10 w-[88px] px-1 py-2 text-center bg-white group-hover:bg-slate-50">
+                        <div className="inline-flex items-center justify-center gap-1">
+                          {record.qc_file_path ? (
+                            <a
+                              href={record.qc_file_path}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded-lg bg-indigo-100 hover:bg-indigo-200 text-indigo-700 transition-colors"
+                              title="Download the file QC checked. Added rows are included. Error rows are highlighted and the error is in the last column."
+                            >
+                              <Download className="w-4 h-4" />
+                            </a>
+                          ) : null}
+                          {hasHistory && (
+                            <button
+                              onClick={() => setSelectedRecord(isOpen ? null : record)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-blue-600 transition-colors"
+                              title="View rework and correction history"
+                            >
+                              {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
-                    
-                    {/* History Section - Rework & Correction */}
-                    {selectedRecord?.id === record.id && (record.qc_rework?.length > 0 || record.qc_correction?.length > 0) && (
+                    {isOpen && hasHistory && (
                       <tr>
-                        <td colSpan="13" className="px-0 py-0">
+                        <td colSpan="12" className="px-0 py-0">
                           <div className="bg-slate-50 border-t-2 border-slate-200">
-                            {/* History Header */}
                             <div className="px-4 py-2 bg-gradient-to-r from-orange-50 to-red-50 border-b border-slate-200">
                               <h4 className="text-sm font-bold text-slate-700 flex items-center gap-2">
                                 <Clock className="w-4 h-4 text-orange-600" />
                                 Rework & Correction History
                                 <span className="text-xs font-normal text-slate-500">
-                                  ({record.qc_rework?.length || 0} Rework, {record.qc_correction?.length || 0} Correction)
+                                  ({visibleReworks.length} Rework, {visibleCorrections.length} Correction)
                                 </span>
                               </h4>
                             </div>
-                            
-                            {/* History Table */}
                             <div className="overflow-x-auto p-4">
                               <table className="w-full text-sm">
                                 <thead className="bg-slate-100">
@@ -894,95 +1284,167 @@ const ManagerQCReportsOverview = () => {
                                     <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Type</th>
                                     <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Eval Date</th>
                                     <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Work Date</th>
-                                    <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Team Lead</th>
-                                    <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Agent</th>
-                                    <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Project</th>
-                                    <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Task</th>
-                                    <th className="px-3 py-2 text-center text-xs font-bold text-slate-600 uppercase">Count</th>
                                     <th className="px-3 py-2 text-center text-xs font-bold text-slate-600 uppercase">Records</th>
                                     <th className="px-3 py-2 text-center text-xs font-bold text-slate-600 uppercase">QC Rec</th>
                                     <th className="px-3 py-2 text-center text-xs font-bold text-slate-600 uppercase">Errors</th>
                                     <th className="px-3 py-2 text-center text-xs font-bold text-slate-600 uppercase">Score</th>
                                     <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Error Type</th>
-                                    <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">QA</th>
+                                    <th className="px-3 py-2 text-left text-xs font-bold text-slate-600 uppercase">Status</th>
+                                    <th className="px-3 py-2 text-center text-xs font-bold text-slate-600 uppercase">QC File</th>
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {/* Rework History */}
-                                  {record.qc_rework?.map((rework, idx) => {
+                                  {visibleReworks.map((rework, idx) => {
+                                    const cycleState = getReworkCycleState(rework);
+                                    const qcDone = cycleState === "done";
                                     const { types, count } = getErrorTypes(rework.rework_error_list);
-                                    const evalDt = formatDate(rework.updated_at);
-                                    const workDt = formatDate(record.date_of_file_submission);
+                                    const score = rework.rework_qc_score;
                                     return (
-                                      <tr key={`rework-${idx}`} className="border-b border-slate-100 hover:bg-orange-50">
+                                      <tr key={`rework-${rework.qc_rework_id || idx}`} className="border-b border-slate-100 hover:bg-orange-50">
                                         <td className="px-3 py-2">
                                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-700">
                                             <AlertCircle className="w-3 h-3" />
-                                            Rework
+                                            Rework {rework.rework_count ? `#${rework.rework_count}` : ''}
                                           </span>
                                         </td>
-                                        <td className="px-3 py-2 text-slate-700">{evalDt.date}</td>
-                                        <td className="px-3 py-2 text-slate-700">{workDt.date}</td>
-                                        <td className="px-3 py-2 text-slate-700">{record.assistant_manager_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 font-medium text-slate-800">{record.agent_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 text-slate-700">{record.project_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 text-slate-700">{record.task_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 text-center font-bold text-orange-600">{rework.rework_count || '-'}</td>
-                                        <td className="px-3 py-2 text-center">{rework.file_record_count || 0}</td>
-                                        <td className="px-3 py-2 text-center">{rework.qc_data_generated_count || 0}</td>
+                                        <td className="px-3 py-2 whitespace-nowrap">
+                                          {reworkEvalAt(rework) ? <CompactDateCell value={reworkEvalAt(rework)} showTime /> : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2 whitespace-nowrap">
+                                          {reworkFileAt(rework) ? <CompactDateCell value={reworkFileAt(rework)} showTime /> : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2 text-center">{qcDone ? (rework.file_record_count ?? '-') : <Dash />}</td>
+                                        <td className="px-3 py-2 text-center">{qcDone ? (rework.qc_data_generated_count ?? '-') : <Dash />}</td>
                                         <td className="px-3 py-2 text-center">
-                                          <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold ${count > 0 ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
-                                            {count}
-                                          </span>
+                                          {qcDone ? (
+                                            <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold ${count > 0 ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+                                              {count}
+                                            </span>
+                                          ) : <Dash />}
                                         </td>
                                         <td className="px-3 py-2 text-center">
-                                          <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold ${
-                                            (rework.rework_qc_score || 0) >= 98 ? 'bg-green-100 text-green-700' :
-                                            (rework.rework_qc_score || 0) >= 90 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'
-                                          }`}>
-                                            {rework.rework_qc_score ? `${rework.rework_qc_score}%` : '-'}
-                                          </span>
+                                          {qcDone && hasStoredScore(score) ? (
+                                            <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold ${
+                                              Number(score) >= 98 ? 'bg-green-100 text-green-700' :
+                                              Number(score) >= 90 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'
+                                            }`}>
+                                              {score}%
+                                            </span>
+                                          ) : <Dash />}
                                         </td>
-                                        <td className="px-3 py-2 text-xs text-slate-600">
-                                          {types.length > 0 ? (
-                                            <div className="flex flex-wrap gap-1">
-                                              {types.slice(0, 2).map((type, tidx) => (
-                                                <span key={tidx} className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-xs">{type}</span>
-                                              ))}
-                                              {types.length > 2 && <span className="text-xs text-slate-400">+{types.length - 2}</span>}
+                                        <td className="px-3 py-2 text-xs text-slate-600 max-w-[140px]">
+                                          {qcDone && types.length > 0 ? (
+                                            <div className="flex flex-col gap-1">
+                                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-xs break-words">{types[0]}</span>
+                                              {(types.length > 1 || count > 1) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openErrorModal(rework.rework_error_list, `Rework Errors (${count})`, [rework.rework_file_path, record.qc_file_path])}
+                                                  className="text-xs text-blue-600 font-semibold text-left hover:underline"
+                                                >
+                                                  View
+                                                </button>
+                                              )}
                                             </div>
-                                          ) : '-'}
+                                          ) : <Dash />}
                                         </td>
-                                        <td className="px-3 py-2 text-xs text-slate-600">{record.qa_agent_name || 'N/A'}</td>
+                                        <td className="px-3 py-2">
+                                          <CycleStatusBadge
+                                            state={cycleState}
+                                            doneLabel={rework.rework_status || rework.review_status || "completed"}
+                                            awaitingAgentLabel="Awaiting rework file"
+                                          />
+                                        </td>
+                                        <td className="px-3 py-2 text-center">
+                                          {(rework.rework_sample_file || rework.qc_file_path) ? (
+                                            <a
+                                              href={rework.rework_sample_file || rework.qc_file_path}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex p-1.5 rounded-lg bg-indigo-100 hover:bg-indigo-200 text-indigo-700"
+                                              title="QC file for this rework"
+                                            >
+                                              <Download className="w-3.5 h-3.5" />
+                                            </a>
+                                          ) : <Dash />}
+                                        </td>
                                       </tr>
                                     );
                                   })}
-                                  
-                                  {/* Correction History */}
-                                  {record.qc_correction?.map((correction, idx) => {
-                                    const evalDt = formatDate(correction.updated_at);
-                                    const workDt = formatDate(record.date_of_file_submission);
+                                  {visibleCorrections.map((correction, idx) => {
+                                    const cycleState = getCorrectionCycleState(correction);
+                                    const qcDone = cycleState === "done";
+                                    const { types, count } = getErrorTypes(correction.correction_error_list);
+                                    const score = correction.correction_qc_score;
                                     return (
-                                      <tr key={`correction-${idx}`} className="border-b border-slate-100 hover:bg-red-50">
+                                      <tr key={`correction-${correction.qc_correction_id || idx}`} className="border-b border-slate-100 hover:bg-yellow-50">
                                         <td className="px-3 py-2">
-                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700">
-                                            <XCircle className="w-3 h-3" />
-                                            Correction
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-700">
+                                            <AlertCircle className="w-3 h-3" />
+                                            Correction {correction.correction_count ? `#${correction.correction_count}` : ''}
                                           </span>
                                         </td>
-                                        <td className="px-3 py-2 text-slate-700">{evalDt.date}</td>
-                                        <td className="px-3 py-2 text-slate-700">{workDt.date}</td>
-                                        <td className="px-3 py-2 text-slate-700">{record.assistant_manager_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 font-medium text-slate-800">{record.agent_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 text-slate-700">{record.project_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 text-slate-700">{record.task_name || 'N/A'}</td>
-                                        <td className="px-3 py-2 text-center font-bold text-red-600">{correction.correction_count || '-'}</td>
-                                        <td className="px-3 py-2 text-center">-</td>
-                                        <td className="px-3 py-2 text-center">-</td>
-                                        <td className="px-3 py-2 text-center">-</td>
-                                        <td className="px-3 py-2 text-center">-</td>
-                                        <td className="px-3 py-2 text-xs text-slate-600">-</td>
-                                        <td className="px-3 py-2 text-xs text-slate-600">{record.qa_agent_name || 'N/A'}</td>
+                                        <td className="px-3 py-2 whitespace-nowrap">
+                                          {correctionEvalAt(correction) ? <CompactDateCell value={correctionEvalAt(correction)} showTime /> : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2 whitespace-nowrap">
+                                          {correctionFileAt(correction) ? <CompactDateCell value={correctionFileAt(correction)} showTime /> : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2 text-center">{qcDone ? (correction.file_record_count ?? '-') : <Dash />}</td>
+                                        <td className="px-3 py-2 text-center">{qcDone ? (correction.qc_generated_count ?? correction.qc_data_generated_count ?? '-') : <Dash />}</td>
+                                        <td className="px-3 py-2 text-center">
+                                          {qcDone ? (
+                                            <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold ${count > 0 ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+                                              {count}
+                                            </span>
+                                          ) : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2 text-center">
+                                          {qcDone && hasStoredScore(score) ? (
+                                            <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-xs font-bold ${
+                                              Number(score) >= 98 ? 'bg-green-100 text-green-700' :
+                                              Number(score) >= 90 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'
+                                            }`}>
+                                              {score}%
+                                            </span>
+                                          ) : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2 text-xs text-slate-600 max-w-[140px]">
+                                          {qcDone && types.length > 0 ? (
+                                            <div className="flex flex-col gap-1">
+                                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-xs break-words">{types[0]}</span>
+                                              {(types.length > 1 || count > 1) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openErrorModal(correction.correction_error_list, `Correction Errors (${count})`, [correction.correction_file_path, correction.qc_file_path, record.qc_file_path])}
+                                                  className="text-xs text-blue-600 font-semibold text-left hover:underline"
+                                                >
+                                                  View
+                                                </button>
+                                              )}
+                                            </div>
+                                          ) : <Dash />}
+                                        </td>
+                                        <td className="px-3 py-2">
+                                          <CycleStatusBadge
+                                            state={cycleState}
+                                            doneLabel={correction.correction_status || correction.review_status || "completed"}
+                                            awaitingAgentLabel="Awaiting correction file"
+                                          />
+                                        </td>
+                                        <td className="px-3 py-2 text-center">
+                                          {correction.qc_file_path ? (
+                                            <a
+                                              href={correction.qc_file_path}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex p-1.5 rounded-lg bg-indigo-100 hover:bg-indigo-200 text-indigo-700"
+                                              title="QC file for this correction"
+                                            >
+                                              <Download className="w-3.5 h-3.5" />
+                                            </a>
+                                          ) : <Dash />}
+                                        </td>
                                       </tr>
                                     );
                                   })}
@@ -994,7 +1456,8 @@ const ManagerQCReportsOverview = () => {
                       </tr>
                     )}
                     </React.Fragment>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1112,7 +1575,7 @@ const ManagerQCReportsOverview = () => {
                     </span>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="px-2 py-0.5 bg-rose-400 text-white text-xs font-semibold rounded">Row {err.row}</span>
+                        {getErrorIdentity(err) && <span className="px-2 py-0.5 bg-rose-400 text-white text-xs font-semibold rounded">{getErrorIdentity(err)}</span>}
                         {err.points && <span className="px-2 py-0.5 bg-slate-500 text-white text-xs font-semibold rounded">-{err.points} pts</span>}
                       </div>
                       <p className="text-sm text-rose-700 font-medium">{err.error || `${err.category}${err.subcategory ? ` - ${err.subcategory}` : ''}`}</p>
