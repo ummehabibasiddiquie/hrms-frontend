@@ -30,11 +30,6 @@ import SubTabsBar from "../common/SubTabsBar";
 import { formatISTDateTimeParts, getISTParts, todayISTISO } from "../../utils/dateTimeIST";
 
 
-// Project 12: all current and future tasks can enter production above 2x base target
-const UNLIMITED_PRODUCTION_PROJECT_IDS = new Set(['12']);
-const allowsUnlimitedProduction = (projectId) =>
-  UNLIMITED_PRODUCTION_PROJECT_IDS.has(String(projectId ?? '').trim());
-
 // Helper to get today's date in YYYY-MM-DD format
 const getTodayDate = () => {
   const today = new Date();
@@ -799,9 +794,7 @@ const QATrackerReport = () => {
       case 'production':
         if (!value) newErrors.production = 'Production is required';
         // else if (isNaN(value) || Number(value) <= 0) newErrors.production = 'Enter valid production';
-        else if (addFormData.base_target && Number(value) > (Number(addFormData.base_target) * 2) && !allowsUnlimitedProduction(addFormData.project_id) && !['160', '161'].includes(String(addFormData.agent_id))) {
-          newErrors.production = `Production cannot exceed ${(Number(addFormData.base_target) * 2).toFixed(2)} (double of base target)`;
-        }
+        // 1-hour clock trackers: double (and above) production allowed for all projects/tasks.
         else delete newErrors.production;
         break;
       default:
@@ -861,10 +854,8 @@ const QATrackerReport = () => {
     if (!addFormData.production) errors.production = 'Production is required';
     // else if (isNaN(addFormData.production) || Number(addFormData.production) <= 0) {
     //   errors.production = 'Enter valid production';
-    // } 
-    else if (addFormData.base_target && Number(addFormData.production) > (Number(addFormData.base_target) * 2) && !allowsUnlimitedProduction(addFormData.project_id) && !['160', '161'].includes(String(addFormData.agent_id))) {
-      errors.production = `Production cannot exceed ${(Number(addFormData.base_target) * 2).toFixed(2)} (double of base target)`;
-    }
+    // }
+    // No 2× base-target cap — double production allowed for all projects/tasks.
     
     setAddErrors(errors);
     
@@ -1105,15 +1096,13 @@ const QATrackerReport = () => {
     
     if (field === 'production') {
       const productionValue = Number(value);
-      const baseTarget = Number(editFormData.base_target);
       
       if (isNaN(productionValue)) {
         setEditProductionError('Please enter a valid number');
       } else if (productionValue < 0) {
         setEditProductionError('Production cannot be negative');
-      } else if (baseTarget && productionValue > (baseTarget * 2) && !allowsUnlimitedProduction(editFormData.project_id) && !['160', '161'].includes(String(editingTracker?.user_id))) {
-        setEditProductionError(`Production cannot exceed ${(baseTarget * 2).toFixed(2)} (double of base target)`);
       } else {
+        // No 2× base-target cap — double production allowed for all projects/tasks.
         setEditProductionError('');
       }
     }

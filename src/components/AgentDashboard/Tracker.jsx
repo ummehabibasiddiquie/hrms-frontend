@@ -734,10 +734,8 @@ const Tracker = ({ embedded = false }) => {
     if (!baseTarget) newErrors.baseTarget = "Base Target is required.";
     if (!productionTarget) newErrors.productionTarget = "Production Target is required.";
     else if (isNaN(Number(productionTarget)) || Number(productionTarget) < 0) newErrors.productionTarget = "Enter a valid number.";
-    // Skip double base target validation for task IDs 42 and 49
-    else if (baseTarget && Number(productionTarget) > (Number(baseTarget) * 2) && !['42', '49'].includes(String(selectedTask))) {
-      newErrors.productionTarget = `Production cannot exceed ${(Number(baseTarget) * 2).toFixed(2)} (double of base target).`;
-    }
+    // 1-hour clock trackers: allow double (and above) production for every project/task.
+    // Previously only task 42/49 could exceed 2× hourly target.
     if (fileError) newErrors.file = fileError;
     return newErrors;
   };
@@ -751,10 +749,7 @@ const Tracker = ({ embedded = false }) => {
     if (!baseTarget) newErrors.baseTarget = "Base Target is required.";
     if (!productionTarget) newErrors.productionTarget = "Production Target is required.";
     else if (isNaN(Number(productionTarget)) || Number(productionTarget) < 0) newErrors.productionTarget = "Enter a valid number.";
-    // Skip double base target validation for task IDs 42 and 49
-    else if (baseTarget && Number(productionTarget) > (Number(baseTarget) * 2) && !['42', '49'].includes(String(selectedTask))) {
-      newErrors.productionTarget = `Production cannot exceed ${(Number(baseTarget) * 2).toFixed(2)} (double of base target).`;
-    }
+    // No 2× hourly cap — double production allowed for all projects/tasks.
     if (fileError) newErrors.file = fileError;
     setErrors(newErrors);
   }, [selectedProject, selectedTask, shiftType, baseTarget, productionTarget, fileError]);
