@@ -61,7 +61,8 @@ function minutesNow(parts) {
   return parts.hours * 60 + parts.minutes;
 }
 
-function activePing(parts, slots) {
+/** File alerts: same as before — repeat at 0/5/10/15 min into the slot window. */
+function activeFilePing(parts, slots) {
   if (!parts) return null;
   for (const slot of slots) {
     const start = slot.hour * 60 + (slot.minute || 0);
@@ -69,6 +70,21 @@ function activePing(parts, slots) {
     if (elapsed < 0 || elapsed > 15) continue;
     const minute = PING_MINUTES.reduce((best, m) => (elapsed >= m ? m : best), 0);
     return { slot, minute };
+  }
+  return null;
+}
+
+/**
+ * Production alerts: once only at each hour (10, 11, 12…).
+ * Small 0–1 min window so the 15s poll can catch it; never 5-min repeats.
+ */
+function activeProductionPing(parts, slots) {
+  if (!parts) return null;
+  for (const slot of slots) {
+    const start = slot.hour * 60 + (slot.minute || 0);
+    const elapsed = minutesNow(parts) - start;
+    if (elapsed < 0 || elapsed > 1) continue;
+    return { slot, minute: 0 };
   }
   return null;
 }
@@ -172,9 +188,9 @@ const ClockFileReminder = () => {
     desktopNotify(slot, minute);
   }, [desktopNotify, dismissToast]);
 
-  const maybeFirePing = useCallback((kind, slots, date, userId, skipCheck) => {
+  const maybeFirePing = useCallback((kind, slots, date, userId, skipCheck, findPing) => {
     const parts = getISTParts(new Date());
-    const ping = activePing(parts, slots);
+    const ping = findPing(parts, slots);
     if (!ping) return;
 
     const id = `${date}:${ping.slot.id}:${ping.minute}`;
@@ -182,9 +198,13 @@ const ClockFileReminder = () => {
     if (localStorage.getItem(pingKey(kind, userId, date, ping.slot.id, ping.minute))) return;
 
     if (skipCheck(ping.slot)) {
-      PING_MINUTES.forEach((m) => {
-        localStorage.setItem(pingKey(kind, userId, date, ping.slot.id, m), "skip");
-      });
+      // Mark this slot done so it does not fire again today.
+      localStorage.setItem(pingKey(kind, userId, date, ping.slot.id, ping.minute), "skip");
+      if (kind === "file") {
+        PING_MINUTES.forEach((m) => {
+          localStorage.setItem(pingKey(kind, userId, date, ping.slot.id, m), "skip");
+        });
+      }
       lastPingRef.current[kind] = id;
       return;
     }
@@ -207,9 +227,22 @@ const ClockFileReminder = () => {
         return;
       }
 
-      maybeFirePing("file", FILE_SLOTS, date, user.user_id, (slot) => fileCount >= slot.need);
-      maybeFirePing("production", PRODUCTION_SLOTS, date, user.user_id, (slot) =>
-        hasProductionInSlot(productionAt, date, slot)
+      maybeFirePing(
+        "file",
+        FILE_SLOTS,
+        date,
+        user.user_id,
+        (slot) => fileCount >= slot.need,
+        activeFilePing
+      );
+      // Production: only while clocked in, once per hour (10, 11, 12…) — no 5-min repeats.
+      maybeFirePing(
+        "production",
+        PRODUCTION_SLOTS,
+        date,
+        user.user_id,
+        (slot) => hasProductionInSlot(productionAt, date, slot),
+        activeProductionPing
       );
     } catch {
       /* skip this tick */
@@ -278,9 +311,9 @@ const ClockFileReminder = () => {
                     {isProd ? "Add your production" : "Submit your file"}
                   </p>
                   <p className="text-xs text-slate-600 mt-1">
-                    {toast.slot.label} reminder
-                    {toast.minute ? ` · ${toast.minute} min later` : ""}.{" "}
-                    {isProd ? "Please add production in Tracker." : "Please submit your file."}
+                    {isProd
+                      ? `${toast.slot.label}: please add production in Tracker.`
+                      : `${toast.slot.label} reminder${toast.minute ? ` · ${toast.minute} min later` : ""}. Please submit your file.`}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-3">
                     <button
