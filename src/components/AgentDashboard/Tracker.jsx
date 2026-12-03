@@ -37,14 +37,57 @@ import { formatISTDateTimeParts, getISTParts, formatISTDateMedium, todayISTISO }
 // Helper to get today's date in YYYY-MM-DD format (IST)
 const getTodayDate = () => todayISTISO() || new Date().toISOString().split('T')[0];
 
-const CLOCK_EXEMPT_PROJECT_IDS = [7, 8];
+const NOFILE_CLOCK_PROJECT_IDS = [7, 8];
 
-function isClockExemptProject(project) {
+/** Training / Sample: clock-in required, but submit/clock-out allowed without a file. */
+function isNoFileClockProject(project) {
   if (!project) return false;
   const id = Number(project.project_id);
-  if (CLOCK_EXEMPT_PROJECT_IDS.includes(id)) return true;
+  if (NOFILE_CLOCK_PROJECT_IDS.includes(id)) return true;
   const name = String(project.project_name || "").trim().toLowerCase();
   return name === "training" || name === "sample";
+}
+
+/** Format clock duration: 10m, 1h, 1h 02m. */
+function formatDurationLabel({ minutes, hours, label } = {}) {
+  let totalMins = null;
+  if (minutes != null && minutes !== "" && !Number.isNaN(Number(minutes))) {
+    totalMins = Math.max(0, Math.floor(Number(minutes)));
+  } else if (hours != null && hours !== "" && !Number.isNaN(Number(hours))) {
+    totalMins = Math.max(0, Math.round(Number(hours) * 60));
+  } else if (label && /^\d+h( \d{2}m)?$|^\d+m$/.test(String(label).trim())) {
+    return String(label).trim();
+  }
+  if (totalMins == null) return "—";
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h <= 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+/**
+ * 1–30s (first minute) → 1m; 1–30s past a whole minute → keep floor;
+ * >30s → +1m only (e.g. 1h 12m 35s → 1h 13m, not 1h 14m).
+ */
+function roundSecondsToWorkedMinutes(totalSeconds) {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  if (secs <= 0) return 0;
+  const whole = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (rem === 0) return whole;
+  if (rem <= 30) return whole === 0 ? 1 : whole;
+  return whole + 1;
+}
+
+function durationHoursDecimal({ minutes, hours } = {}) {
+  if (minutes != null && !Number.isNaN(Number(minutes))) {
+    return Math.max(0, Number(minutes)) / 60;
+  }
+  if (hours != null && !Number.isNaN(Number(hours))) {
+    return Math.max(0, Number(hours));
+  }
+  return 0;
 }
 
 const Tracker = ({ embedded = false }) => {
@@ -139,6 +182,8 @@ const Tracker = ({ embedded = false }) => {
   const [clockSession, setClockSession] = useState(null);
   const [clockBusy, setClockBusy] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
+  const [dayUtilization, setDayUtilization] = useState(null);
+  const [showUtilizationModal, setShowUtilizationModal] = useState(false);
   const [sopNotice, setSopNotice] = useState(null);
   const sopNoticeForRef = useRef("");
   const isClockedIn = Boolean(clockSession?.clock_in_at && !clockSession?.clock_out_at);
@@ -146,16 +191,25 @@ const Tracker = ({ embedded = false }) => {
   const trackerLocked = isClockedIn;
   const sessionMustFinish = isClockedIn || isClockedOut;
   const selectedProjectRow = projects.find((p) => String(p.project_id) === String(selectedProject));
-  const clockExempt = isClockExemptProject(selectedProjectRow);
-  const sessionReady = clockExempt || isClockedIn || isClockedOut;
+  const noFileClock = isNoFileClockProject(selectedProjectRow);
+  const sessionReady = isClockedIn || isClockedOut;
   const hasProduction =
     productionTarget !== "" && !isNaN(Number(productionTarget)) && Number(productionTarget) >= 0;
   const hasFile = Boolean(file) && !fileError;
-  const canSubmitTracker = sessionReady && hasProduction && hasFile;
+  // Hourly no-file OK while clocked in; Training/Sample may finish without a file; normal clocked-out needs a file.
+  const canSubmitTracker =
+    sessionReady &&
+    hasProduction &&
+    (hasFile || isClockedIn || (noFileClock && isClockedOut));
+  const willEndSessionOnSubmit = hasFile || noFileClock;
 
   const tryCloseTrackerModal = () => {
     if (sessionMustFinish) {
-      toast.error("Add production and the file, clock out, then Submit. This popup cannot be closed until the tracker is saved.");
+      toast.error(
+        noFileClock
+          ? "Enter production and Submit to finish this clock session. The popup stays open until then."
+          : "While clocked in you can Submit hourly without a file, or upload a file and Submit to clock out."
+      );
       setShowModal(true);
       return;
     }
@@ -221,6 +275,21 @@ const Tracker = ({ embedded = false }) => {
     if (session.shift) setShiftType(String(session.shift).toLowerCase() === "night" ? "night" : "day");
   };
 
+  // After refresh: keep the clocked project/task locked and restore once dropdown data loads.
+  useEffect(() => {
+    if (!clockSession?.project_id || !clockSession?.task_id) return;
+    const pid = String(clockSession.project_id);
+    const tid = String(clockSession.task_id);
+    if (selectedProject !== pid) setSelectedProject(pid);
+    if (selectedTask !== tid) setSelectedTask(tid);
+    if (clockSession.shift) {
+      const nextShift = String(clockSession.shift).toLowerCase() === "night" ? "night" : "day";
+      if (shiftType !== nextShift) setShiftType(nextShift);
+    }
+    loadSopNotice(tid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockSession?.project_id, clockSession?.task_id, clockSession?.shift, projects]);
+
   const loadClockSession = async () => {
     if (!user?.user_id) return;
     try {
@@ -231,6 +300,45 @@ const Tracker = ({ embedded = false }) => {
     } catch (error) {
       logError("[Tracker] Clock status failed:", error);
     }
+  };
+
+  const loadDayUtilization = async () => {
+    if (!user?.user_id) return;
+    try {
+      const res = await api.post("/tracker/clock/utilization", { logged_in_user_id: user.user_id });
+      setDayUtilization(res.data?.data || null);
+    } catch (error) {
+      logError("[Tracker] Utilization failed:", error);
+    }
+  };
+
+  const clearHourlyFormFields = () => {
+    setProductionTarget("");
+    setNotes("");
+    setFile(null);
+    setFilePreview(null);
+    setFileBase64(null);
+    setFileError("");
+    setUploadProgress(0);
+    setIsUploading(false);
+    setUploadComplete(false);
+    setIsAIEvaluating(false);
+    setAiEvalProgress(0);
+    setAiEvalComplete(false);
+    setAiEvalSuccess(null);
+    setAiEvalError("");
+    setEvaluationResult(null);
+    setShowSuggestions(false);
+    setSuggestions([]);
+    setAiTextualSuggestion("");
+    setIsDuplicateChecking(false);
+    setDuplicateCheckProgress(0);
+    setDuplicateCheckComplete(false);
+    setDuplicateCheckSuccess(null);
+    setDuplicateCheckError("");
+    setDuplicateCheckResult(null);
+    setErrors({});
+    setTouched({});
   };
 
   const handleTestElapsed = async (minutes) => {
@@ -280,10 +388,6 @@ const Tracker = ({ embedded = false }) => {
   };
 
   const handleClockIn = async () => {
-    if (clockExempt) {
-      toast.error("Training and Sample do not use clock-in. Add the tracker as usual.");
-      return;
-    }
     if (!selectedProject || !selectedTask) {
       toast.error("Select project and task before clock-in");
       setTouched((prev) => ({ ...prev, selectedProject: true, selectedTask: true }));
@@ -303,6 +407,7 @@ const Tracker = ({ embedded = false }) => {
       toast.success("Clocked in");
       sopNoticeForRef.current = "";
       await loadSopNotice(selectedTask);
+      loadDayUtilization();
     } catch (error) {
       toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not clock in"));
     } finally {
@@ -311,8 +416,12 @@ const Tracker = ({ embedded = false }) => {
   };
 
   const handleClockOut = async () => {
-    if (!hasProduction || !hasFile) {
-      toast.error("Add production and upload the file before clock-out");
+    if (!hasProduction) {
+      toast.error("Add production before clock-out");
+      return;
+    }
+    if (!noFileClock && !hasFile) {
+      toast.error("Upload a file and Submit to clock out on this project");
       return;
     }
     setClockBusy(true);
@@ -322,7 +431,14 @@ const Tracker = ({ embedded = false }) => {
         user_id: user.user_id,
       });
       applyClockSession(res.data?.data?.session);
-      toast.success(`Clocked out · ${res.data?.data?.session?.worked_hours || 1} hour(s)`);
+      toast.success(
+        `Clocked out · ${formatDurationLabel({
+          minutes: res.data?.data?.session?.worked_minutes,
+          hours: res.data?.data?.session?.worked_hours,
+          label: res.data?.data?.session?.duration_label,
+        })}`
+      );
+      loadDayUtilization();
     } catch (error) {
       toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not clock out"));
     } finally {
@@ -349,18 +465,38 @@ const Tracker = ({ embedded = false }) => {
     return `${hh}:${mm}:${ss}`;
   };
 
-  const sessionBilledHours = (() => {
-    if (!clockSession?.clock_in_at) return 0;
-    if (clockSession.clock_out_at && clockSession.worked_hours) {
-      return Math.max(1, Number(clockSession.worked_hours) || 1);
+  const sessionDuration = (() => {
+    if (!clockSession?.clock_in_at) {
+      return { minutes: 0, hours: 0, label: "0m" };
     }
-    const start = istStampMs(clockSession.clock_in_at);
-    const end = clockSession.clock_out_at
-      ? istStampMs(clockSession.clock_out_at)
-      : clockNow;
-    const minutes = Math.max(0, (end - start) / 60000);
-    return Math.max(1, Math.floor((minutes + 30) / 60));
+    // Live / fallback: apply 1–30s → +1m, >30s → +2m rounding from real elapsed seconds.
+    const elapsedMinutesFromTimestamps = (endMs) => {
+      const start = istStampMs(clockSession.clock_in_at);
+      if (Number.isNaN(start) || Number.isNaN(endMs)) return 0;
+      return roundSecondsToWorkedMinutes(Math.max(0, Math.floor((endMs - start) / 1000)));
+    };
+
+    if (!clockSession.clock_out_at) {
+      const minutes = elapsedMinutesFromTimestamps(clockNow);
+      return {
+        minutes,
+        hours: minutes / 60,
+        label: formatDurationLabel({ minutes }),
+      };
+    }
+    const minutes =
+      clockSession.worked_minutes != null
+        ? Number(clockSession.worked_minutes)
+        : clockSession.worked_hours != null
+          ? Math.round(Number(clockSession.worked_hours) * 60)
+          : elapsedMinutesFromTimestamps(istStampMs(clockSession.clock_out_at));
+    return {
+      minutes,
+      hours: durationHoursDecimal({ minutes, hours: clockSession.worked_hours }),
+      label: formatDurationLabel({ minutes }),
+    };
   })();
+  const sessionBilledHours = sessionDuration.hours;
   const hourlyTarget = Number(baseTarget) || 0;
   const sessionExpectedProduction = hourlyTarget && sessionBilledHours
     ? hourlyTarget * sessionBilledHours
@@ -392,6 +528,7 @@ const Tracker = ({ embedded = false }) => {
     if (user?.user_id) {
       fetchProjectsWithTasks();
       loadClockSession();
+      loadDayUtilization();
     }
   }, [user?.user_id]);
 
@@ -402,12 +539,20 @@ const Tracker = ({ embedded = false }) => {
   }, [isClockedIn]);
 
   useEffect(() => {
+    if (!isClockedIn && !showUtilizationModal) return undefined;
+    const timer = setInterval(() => loadDayUtilization(), 60000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isClockedIn, showUtilizationModal]);
+
+  useEffect(() => {
     if (sessionMustFinish) setShowModal(true);
   }, [sessionMustFinish]);
 
-  // Update tasks when project changes
+  // Update tasks when project changes (never wipe clocked-in project/task)
   useEffect(() => {
     if (!selectedProject) {
+      if (clockSession?.project_id) return;
       setTasks([]);
       setSelectedTask("");
       setBaseTarget("");
@@ -427,8 +572,10 @@ const Tracker = ({ embedded = false }) => {
     setRequiresDuplicateCheck(requiresDuplicate);
     
     if (!project?.tasks?.find(t => String(t.task_id) === String(selectedTask))) {
-      const sessionTask = clockSession && String(clockSession.task_id) === String(selectedTask);
-      if (!sessionTask) {
+      if (clockSession?.task_id) {
+        // Keep / restore the clocked task even if dropdown data is still loading.
+        setSelectedTask(String(clockSession.task_id));
+      } else {
         setSelectedTask("");
         setBaseTarget("");
       }
@@ -458,7 +605,8 @@ const Tracker = ({ embedded = false }) => {
     setBaseTargetLoading(false);
   }, [selectedProject, selectedTask, projects, user]);
 
-  // Simulate upload progress
+  // Simulate upload progress (local counter — toast must not live inside setState updater;
+  // React Strict Mode can invoke updaters twice and showed the success toast twice).
   const simulateUploadProgress = () => {
     setIsUploading(true);
     setUploadProgress(0);
@@ -466,17 +614,18 @@ const Tracker = ({ embedded = false }) => {
     setAiEvalComplete(false);
     setDuplicateCheckComplete(false);
 
+    let progress = 0;
     const interval = setInterval(() => {
-      setUploadProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setIsUploading(false);
-          setUploadComplete(true);
-          toast.success('File uploaded successfully!');
-          return 100;
-        }
-        return prev + 10;
-      });
+      progress += 10;
+      if (progress >= 100) {
+        clearInterval(interval);
+        setUploadProgress(100);
+        setIsUploading(false);
+        setUploadComplete(true);
+        toast.success("File uploaded successfully!", { id: "tracker_local_file_upload" });
+        return;
+      }
+      setUploadProgress(progress);
     }, 200);
   };
 
@@ -774,7 +923,7 @@ const Tracker = ({ embedded = false }) => {
       setErrors(clientErrors);
       forceUpdate(n => n + 1);
       if (Object.keys(clientErrors).length > 0) return;
-      if (!clockExempt && !isClockedIn && !isClockedOut) {
+      if (!isClockedIn && !isClockedOut) {
         toast.error("Clock in before submitting this tracker", { duration: 4000 });
         return;
       }
@@ -782,16 +931,18 @@ const Tracker = ({ embedded = false }) => {
         toast.error("Enter production before submitting", { duration: 4000 });
         return;
       }
-      if (!file) {
-        toast.error("Upload the production file before submitting", { duration: 4000 });
+      const endingSession = Boolean(file) || noFileClock;
+      if (!file && !isClockedIn && !noFileClock) {
+        toast.error("Upload the production file to finish this clocked-out session", { duration: 4000 });
         return;
+      }
+      if (!file && !isClockedIn && noFileClock) {
+        // Training/Sample already clocked out — submit without file is allowed
+      } else if (!file && isClockedIn) {
+        // Hourly submit while clocked in — allowed for all projects
       }
       if (fileError) {
         toast.error("Please fix file upload errors before submitting", { duration: 4000 });
-        return;
-      }
-      if ((requiresAIValidation || requiresDuplicateCheck) && !file) {
-        toast.error("Please upload a file to complete required validations", { duration: 4000 });
         return;
       }
       if (requiresAIValidation && file) {
@@ -851,22 +1002,26 @@ const Tracker = ({ embedded = false }) => {
         log('[Tracker] Submitting tracker with FormData');
         // Use a single toast id so we don't show "success" and "failed" together
         const fileStageToastId = 'tracker_file_stage';
-        
-        // If file is uploaded, run process-excel first to create hashes
-        if (file) {
+        const selectedProjectData = projects.find(
+          (p) => String(p.project_id) === String(selectedProject)
+        );
+        const projectRequiresDuplicateCheck = Boolean(
+          selectedProjectData?.requires_duplicate_check
+        );
+
+        // Hash/duplicate processing only when the project requires it.
+        // Otherwise skip — large Excel row-by-row inserts were hanging submit for minutes.
+        if (file && projectRequiresDuplicateCheck) {
           try {
             log('[Tracker] Running process-excel for file processing first');
-            
-            // Get the selected project's requires_duplicate_check value
-            const selectedProjectData = projects.find(p => p.project_id === Number(selectedProject));
-            const projectRequiresDuplicateCheck = selectedProjectData?.requires_duplicate_check || false;
-            
+            toast.loading("Processing Excel file…", { id: fileStageToastId });
+
             const processFormData = new FormData();
             processFormData.append('file', file);
             processFormData.append('user_id', user?.user_id);
             processFormData.append('project_id', Number(selectedProject));
             processFormData.append('task_id', Number(selectedTask));
-            processFormData.append('duplicate_check', projectRequiresDuplicateCheck);
+            processFormData.append('duplicate_check', true);
             if (geminiApiKey) processFormData.append('gemini_api_key', geminiApiKey);
             
             const processRes = await nodeApi.post('/tracker/process-excel', processFormData, {
@@ -905,33 +1060,38 @@ const Tracker = ({ embedded = false }) => {
             return;
           }
         }
-        
-        if (!clockExempt) {
-          try {
-            await api.post("/tracker/clock/out", {
-              logged_in_user_id: user?.user_id,
-              user_id: user?.user_id,
-            });
-          } catch (clockErr) {
-            logError("[Tracker] Clock-out on submit:", clockErr);
-          }
-        }
+
+        // Clock-out is done inside /tracker/add when the session should end.
+        // Do not clock out here first — a failed add would leave the agent clocked out with no tracker.
+        toast.loading(file ? "Saving tracker & uploading file…" : "Saving tracker…", {
+          id: fileStageToastId,
+        });
 
         const res = await api.post("/tracker/add", formData, {
           headers: {
             'Content-Type': 'multipart/form-data'
-          }
+          },
+          timeout: 120000,
         });
         
         if (res.data?.status === 201 || res.status === 201 || res.status === 200) {
           log('[Tracker] Tracker added successfully');
-          // Clear any staged file toast before showing final success
           toast.dismiss(fileStageToastId);
-          toast.success("Tracker added successfully!");
-          setClockSession(null);
-          resetModalForm();
-          setShowModal(false);
+          const sessionEnded = Boolean(res.data?.data?.session_ended ?? endingSession);
+          if (sessionEnded) {
+            toast.success("Tracker saved and clocked out");
+            setClockSession(null);
+            resetModalForm();
+            setShowModal(false);
+          } else {
+            toast.success("Hourly tracker saved — still clocked in");
+            const kept = res.data?.data?.session;
+            if (kept) applyClockSession(kept);
+            clearHourlyFormFields();
+            setShowModal(true);
+          }
           fetchTrackers();
+          loadDayUtilization();
         } else {
           logError('[Tracker] Unexpected response:', res.data);
           toast.error(res.data?.message || "Failed to add tracker.");
@@ -953,6 +1113,40 @@ const Tracker = ({ embedded = false }) => {
     const project = projects.find(p => String(p.project_id) === String(filterProject));
     return project?.tasks || [];
   }, [filterProject, projects]);
+
+  const projectSelectOptions = useMemo(() => {
+    const opts = projects.map((p) => ({
+      value: String(p.project_id),
+      label: p.project_name,
+    }));
+    if (
+      clockSession?.project_id &&
+      !opts.some((o) => o.value === String(clockSession.project_id))
+    ) {
+      opts.unshift({
+        value: String(clockSession.project_id),
+        label: clockSession.project_name || `Project #${clockSession.project_id}`,
+      });
+    }
+    return [{ value: "", label: "Select a project..." }, ...opts];
+  }, [projects, clockSession]);
+
+  const taskSelectOptions = useMemo(() => {
+    const opts = tasks.map((t) => ({
+      value: String(t.task_id),
+      label: t.task_name || t.label,
+    }));
+    if (
+      clockSession?.task_id &&
+      !opts.some((o) => o.value === String(clockSession.task_id))
+    ) {
+      opts.unshift({
+        value: String(clockSession.task_id),
+        label: clockSession.task_name || `Task #${clockSession.task_id}`,
+      });
+    }
+    return [{ value: "", label: "Select a task..." }, ...opts];
+  }, [tasks, clockSession]);
 
   // Lookup helpers
   const getProjectName = (id) => {
@@ -1229,7 +1423,43 @@ const Tracker = ({ embedded = false }) => {
                   <p className="text-slate-600 text-sm font-medium mt-1 cursor-default">Logged in as <span className="font-semibold text-blue-600">{user?.user_name || user?.name || "-"}</span></p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadDayUtilization();
+                    setShowUtilizationModal(true);
+                  }}
+                  className="inline-flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 border-blue-200 bg-blue-50 hover:bg-blue-100 text-left shadow-sm transition-all"
+                  title="Open today’s hours breakdown"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-white border border-blue-200 flex items-center justify-center shrink-0">
+                    <Clock className="w-5 h-5 text-blue-600" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                      Today’s hours
+                    </span>
+                    <span className="block text-sm font-extrabold tabular-nums text-slate-900 leading-tight">
+                      {formatDurationLabel({
+                        minutes: dayUtilization?.used_minutes,
+                        hours: dayUtilization?.used_hours,
+                        label: dayUtilization?.used_label,
+                      })}
+                      <span className="text-slate-500 font-semibold">
+                        {" "}/ {Number(dayUtilization?.target_hours || 9)}h
+                      </span>
+                    </span>
+                    <span className="block text-[11px] font-semibold text-slate-500">
+                      {formatDurationLabel({
+                        minutes: dayUtilization?.remaining_minutes,
+                        hours: dayUtilization?.remaining_hours,
+                        label: dayUtilization?.remaining_label,
+                      })}{" "}
+                      left · view breakdown
+                    </span>
+                  </span>
+                </button>
 
                 <button
                   onClick={() => {
@@ -1502,7 +1732,12 @@ const Tracker = ({ embedded = false }) => {
                           : '0.00'}
                       </td>
                       <td className="px-5 py-4 align-middle text-slate-700 font-semibold">
-                        {tracker.worked_hours != null ? Number(tracker.worked_hours) : "—"}
+                        {tracker.worked_minutes != null || tracker.worked_hours != null
+                          ? formatDurationLabel({
+                              minutes: tracker.worked_minutes,
+                              hours: tracker.worked_hours,
+                            })
+                          : "—"}
                       </td>
                       <td className="px-5 py-4 align-middle text-slate-700 font-semibold">
                         {tracker.billable_hours !== null && tracker.billable_hours !== undefined
@@ -1599,7 +1834,108 @@ const Tracker = ({ embedded = false }) => {
               <div className="bg-gradient-to-br from-purple-50 to-purple-100 border-2 border-purple-200 rounded-2xl p-6 shadow-md hover:shadow-xl hover:scale-105 transition-all duration-300">
                 <p className="text-xs font-bold text-purple-700 uppercase tracking-wider mb-2">Billable Hours</p>
                 <p className="text-4xl font-extrabold text-purple-900">{totals.billableHours.toFixed(2)}</p>
-                <p className="text-xs text-purple-800/80 mt-2">Sum of every file today. A 9h day is usually 3 files.</p>
+                <p className="text-xs text-purple-800/80 mt-2">From production / tenure. Clocked hours are in Today’s hours.</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Today's hours utilization — separate modal opened from header chip */}
+        {showUtilizationModal && (
+          <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col">
+              <div className="shrink-0 px-6 py-4 border-b border-slate-200 flex items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <Clock className="w-5 h-5 text-blue-600" />
+                    Today’s hours
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Clocked time for {dayUtilization?.date || formatISTDateMedium(entryDate)} (IST)
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-2xl font-extrabold tabular-nums text-slate-900">
+                    {formatDurationLabel({
+                      minutes: dayUtilization?.used_minutes,
+                      hours: dayUtilization?.used_hours,
+                      label: dayUtilization?.used_label,
+                    })}
+                    <span className="text-base font-semibold text-slate-500">
+                      {" "}/ {Number(dayUtilization?.target_hours || 9)}h
+                    </span>
+                  </p>
+                  <p className="text-xs font-semibold text-slate-500">
+                    {formatDurationLabel({
+                      minutes: dayUtilization?.remaining_minutes,
+                      hours: dayUtilization?.remaining_hours,
+                      label: dayUtilization?.remaining_label,
+                    })}{" "}
+                    remaining
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUtilizationModal(false)}
+                  className="w-9 h-9 rounded-lg text-slate-500 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                  title="Close"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
+                {(dayUtilization?.rows || []).length === 0 ? (
+                  <p className="text-sm text-slate-500">No clocked hours yet today. Clock in to start.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2 pr-4 font-semibold">Project</th>
+                          <th className="py-2 pr-4 font-semibold">Task</th>
+                          <th className="py-2 pr-4 font-semibold">Hours</th>
+                          <th className="py-2 font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(dayUtilization?.rows || []).map((row, idx) => (
+                          <tr key={`${row.project_id}-${row.task_id}-${idx}`} className="border-b border-slate-100">
+                            <td className="py-2.5 pr-4 text-slate-800">{row.project_name || "-"}</td>
+                            <td className="py-2.5 pr-4 text-slate-700">{row.task_name || "-"}</td>
+                            <td className="py-2.5 pr-4 font-semibold tabular-nums text-slate-900">
+                              {formatDurationLabel({
+                                minutes: row.worked_minutes,
+                                hours: row.worked_hours,
+                                label: row.duration_label,
+                              })}
+                            </td>
+                            <td className="py-2.5">
+                              {row.is_open ? (
+                                <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
+                                  In progress
+                                </span>
+                              ) : (
+                                <span className="text-xs font-semibold text-slate-600">Done</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 px-6 py-3 border-t border-slate-200 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowUtilizationModal(false)}
+                  className="px-5 py-2.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold text-sm"
+                >
+                  Close
+                </button>
               </div>
             </div>
           </div>
@@ -1613,37 +1949,31 @@ const Tracker = ({ embedded = false }) => {
                   <div className="min-w-[140px]">
                     <h2 className="text-xl font-bold text-slate-900 leading-tight">Add Tracker</h2>
                     <p className="text-xs text-slate-500">
-                      {clockExempt
-                        ? `${formatISTDateMedium(entryDate)} · Training / Sample — no clock-in`
-                        : `${formatISTDateMedium(entryDate)} · one file per clock · ~9h day`}
+                      {noFileClock
+                        ? `${formatISTDateMedium(entryDate)} · Training / Sample — clock in, submit without file OK`
+                        : `${formatISTDateMedium(entryDate)} · hourly without file · file + Submit clocks out`}
                     </p>
                   </div>
                   <div className="flex-1 flex items-center justify-between gap-4 rounded-xl bg-slate-50 border border-slate-200 px-4 h-11">
                     <div className="flex items-center gap-3 min-w-0">
-                      {clockExempt ? (
-                        <span className="text-sm font-semibold text-slate-600">Normal tracker</span>
-                      ) : (
-                        <>
                       <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${isClockedIn ? "bg-green-500 animate-pulse" : isClockedOut ? "bg-amber-500" : "bg-slate-300"}`} />
                       <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                         {isClockedIn ? "Clocked in" : isClockedOut ? "Clocked out" : "Idle"}
                       </span>
                       <span className="text-xl font-bold tabular-nums text-slate-900">{clockElapsedLabel()}</span>
-                      {(isClockedIn || isClockedOut) && sessionBilledHours > 0 && (
+                      {(isClockedIn || isClockedOut) && sessionDuration.minutes >= 0 && (
                         <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 whitespace-nowrap">
-                          this file: {sessionBilledHours}h
+                          this session: {sessionDuration.label}
                         </span>
-                      )}
-                        </>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      {clockExempt && (
-                        <span className="text-xs font-semibold text-slate-600">
-                          Add this tracker the usual way — clock-in is only for other projects
+                      {noFileClock && (
+                        <span className="text-xs font-semibold text-slate-600 hidden sm:inline">
+                          No file needed to finish
                         </span>
                       )}
-                      {import.meta.env.DEV && isClockedIn && !clockExempt && (
+                      {import.meta.env.DEV && isClockedIn && (
                         <div className="flex items-center gap-1 mr-1">
                           <span className="text-[10px] font-bold uppercase text-violet-700">Test</span>
                           {[
@@ -1665,7 +1995,6 @@ const Tracker = ({ embedded = false }) => {
                           ))}
                         </div>
                       )}
-                    {!clockExempt && (
                     <button
                         type="button"
                         onClick={handleClockIn}
@@ -1674,7 +2003,6 @@ const Tracker = ({ embedded = false }) => {
                       >
                         {clockBusy && !isClockedIn ? "Starting…" : "Clock in"}
                       </button>
-                    )}
                       </div>
                   </div>
                   <button
@@ -1708,13 +2036,11 @@ const Tracker = ({ embedded = false }) => {
                     <SearchableSelect
                       value={selectedProject}
                       onChange={(value) => {
+                        if (isClockedIn || isClockedOut) return;
                         setSelectedProject(value);
                         handleBlur('selectedProject');
                       }}
-                      options={[
-                        { value: '', label: 'Select a project...' },
-                        ...projects.map(p => ({ value: String(p.project_id), label: p.project_name }))
-                      ]}
+                      options={projectSelectOptions}
                       icon={Briefcase}
                       placeholder="Select a project..."
                       disabled={loadingProjects || isClockedIn || isClockedOut}
@@ -1745,13 +2071,12 @@ const Tracker = ({ embedded = false }) => {
                     <SearchableSelect
                       value={selectedTask}
                       onChange={(value) => {
+                        if (isClockedIn || isClockedOut) return;
                         const taskValue = String(value);
                         setSelectedTask(taskValue);
                         handleBlur('selectedTask');
-                        if (clockExempt) {
-                          sopNoticeForRef.current = "";
-                          loadSopNotice(taskValue);
-                        }
+                        sopNoticeForRef.current = "";
+                        loadSopNotice(taskValue);
                         log('[Tracker] Task selected:', taskValue);
                         setTimeout(() => {
                           const project = projects.find(p => String(p.project_id) === String(selectedProject));
@@ -1767,10 +2092,7 @@ const Tracker = ({ embedded = false }) => {
                           }
                         }, 0);
                       }}
-                      options={[
-                        { value: '', label: 'Select a task...' },
-                        ...tasks.map(t => ({ value: String(t.task_id), label: t.task_name || t.label }))
-                      ]}
+                      options={taskSelectOptions}
                       icon={ListChecks}
                       placeholder="Select a task..."
                       disabled={!selectedProject || loadingTasks || isClockedIn || isClockedOut}
@@ -1842,9 +2164,9 @@ const Tracker = ({ embedded = false }) => {
                         <span>{baseTargetLoading ? 'Calculating...' : (baseTarget ? Number(baseTarget).toFixed(2) : '—')}</span>
                       </div>
                     </div>
-                    {sessionBilledHours > 0 && hourlyTarget > 0 && (
+                    {sessionDuration.minutes > 0 && hourlyTarget > 0 && (
                       <p className="text-xs text-slate-500">
-                        Expected production for this {sessionBilledHours}h file:{" "}
+                        Expected production for this {sessionDuration.label} session:{" "}
                         <span className="font-semibold text-slate-700">{sessionExpectedProduction.toFixed(2)}</span>
                       </p>
                     )}
@@ -1899,7 +2221,7 @@ const Tracker = ({ embedded = false }) => {
                     {hourlyTarget > 0 && hasProduction && (
                       <p className="text-xs text-slate-500">
                         This file ≈ <span className="font-semibold text-slate-700">{sessionPreviewBillable.toFixed(2)} billable hours</span>
-                        {sessionBilledHours > 0 ? ` · clocked ${sessionBilledHours}h` : ""}
+                        {sessionDuration.minutes > 0 ? ` · clocked ${sessionDuration.label}` : ""}
                       </p>
                     )}
                     {touched.productionTarget && errors.productionTarget && (
@@ -2296,8 +2618,10 @@ const Tracker = ({ embedded = false }) => {
                   {sessionMustFinish && (
                     <p className="text-sm text-slate-600 mr-auto">
                       {isClockedIn
-                        ? "These hours stay on this file. Enter all production done in this clock, Submit, then clock in again for the next file."
-                        : "Submit the tracker. This screen cannot be closed until it is saved."}
+                        ? noFileClock
+                          ? "Submit with production to clock out (file optional)."
+                          : "Submit hourly without a file anytime. Upload a file and Submit to clock out."
+                        : "Submit the tracker. This screen stays open until the session is saved."}
                     </p>
                   )}
                   
@@ -2313,7 +2637,15 @@ const Tracker = ({ embedded = false }) => {
                       type="submit"
                       disabled={submitting || isUploading || !canSubmitTracker}
                       className="px-8 py-3 font-bold text-sm rounded-lg shadow-lg transition-all duration-200 flex items-center gap-2 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
-                      title={!sessionReady ? "Clock in first" : !hasProduction || !hasFile ? "Add production and file first" : clockExempt ? "Save tracker" : "Clock out and save"}
+                      title={
+                        !sessionReady
+                          ? "Clock in first"
+                          : !hasProduction
+                            ? "Add production first"
+                            : willEndSessionOnSubmit
+                              ? "Save tracker and clock out"
+                              : "Save hourly tracker (stay clocked in)"
+                      }
                     >
                       {submitting ? (
                         <>
@@ -2328,7 +2660,7 @@ const Tracker = ({ embedded = false }) => {
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <polyline points="20 6 9 17 4 12"></polyline>
                           </svg>
-                          {clockExempt ? "Submit" : "Submit & clock out"}
+                          {willEndSessionOnSubmit ? "Submit & clock out" : "Submit (stay clocked in)"}
                         </>
                       )}
                     </button>
