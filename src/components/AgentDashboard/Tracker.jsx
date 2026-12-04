@@ -184,6 +184,9 @@ const Tracker = ({ embedded = false }) => {
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [dayUtilization, setDayUtilization] = useState(null);
   const [showUtilizationModal, setShowUtilizationModal] = useState(false);
+  const [sessionTrackers, setSessionTrackers] = useState([]);
+  const [sessionTrackersLoading, setSessionTrackersLoading] = useState(false);
+  const [showSessionTrackersModal, setShowSessionTrackersModal] = useState(false);
   const [sopNotice, setSopNotice] = useState(null);
   const sopNoticeForRef = useRef("");
   const [reworkLock, setReworkLock] = useState(null);
@@ -323,6 +326,50 @@ const Tracker = ({ embedded = false }) => {
     }
   };
 
+  const loadSessionTrackers = async () => {
+    if (!user?.user_id) {
+      setSessionTrackers([]);
+      return;
+    }
+    const today = getTodayDate();
+    try {
+      setSessionTrackersLoading(true);
+      const res = await api.post("/tracker/view", {
+        logged_in_user_id: user.user_id,
+        user_id: user.user_id,
+        date_from: today,
+        date_to: today,
+      });
+      const rows = (res.data?.data?.trackers || [])
+        .filter((t) => Number(t.user_id) === Number(user.user_id))
+        .map((tracker) => ({
+          ...tracker,
+          project_name: tracker.project_name || getProjectName(tracker.project_id),
+          task_name: tracker.task_name || getTaskName(tracker.task_id, tracker.project_id),
+          notes: tracker.notes || tracker.tracker_note || "",
+        }))
+        .sort((a, b) => {
+          const am = getISTParts(a.updated_date || a.date_time);
+          const bm = getISTParts(b.updated_date || b.date_time);
+          if (!am || !bm) return 0;
+          const aMs = Date.UTC(am.year, am.month - 1, am.day, am.hours, am.minutes, am.seconds);
+          const bMs = Date.UTC(bm.year, bm.month - 1, bm.day, bm.hours, bm.minutes, bm.seconds);
+          return bMs - aMs;
+        });
+      setSessionTrackers(rows);
+    } catch (error) {
+      logError("[Tracker] Today trackers failed:", error);
+      setSessionTrackers([]);
+    } finally {
+      setSessionTrackersLoading(false);
+    }
+  };
+
+  const openSessionTrackersModal = () => {
+    loadSessionTrackers();
+    setShowSessionTrackersModal(true);
+  };
+
   const clearHourlyFormFields = () => {
     setProductionTarget("");
     setNotes("");
@@ -418,12 +465,14 @@ const Tracker = ({ embedded = false }) => {
         task_id: Number(selectedTask),
         shift: shiftType,
       });
-      applyClockSession(res.data?.data?.session);
+      const nextSession = res.data?.data?.session;
+      applyClockSession(nextSession);
       toast.success("Clocked in");
       // SOP notice only after a successful clock-in (not on task select).
       sopNoticeForRef.current = "";
       await loadSopNotice(selectedTask);
       loadDayUtilization();
+      loadSessionTrackers();
     } catch (error) {
       toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not clock in"));
       loadReworkLock();
@@ -562,6 +611,11 @@ const Tracker = ({ embedded = false }) => {
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isClockedIn, showUtilizationModal]);
+
+  useEffect(() => {
+    if (user?.user_id) loadSessionTrackers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.user_id]);
 
   useEffect(() => {
     if (sessionMustFinish) setShowModal(true);
@@ -1102,14 +1156,17 @@ const Tracker = ({ embedded = false }) => {
           if (sessionEnded) {
             toast.success("Tracker saved and clocked out");
             setClockSession(null);
+            setShowSessionTrackersModal(false);
             resetModalForm();
             setShowModal(false);
+            loadSessionTrackers();
           } else {
             toast.success("Hourly tracker saved — still clocked in");
             const kept = res.data?.data?.session;
             if (kept) applyClockSession(kept);
             clearHourlyFormFields();
             setShowModal(true);
+            loadSessionTrackers();
           }
           fetchTrackers();
           loadDayUtilization();
@@ -1502,6 +1559,33 @@ const Tracker = ({ embedded = false }) => {
                         label: dayUtilization?.remaining_label,
                       })}{" "}
                       left · view breakdown
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openSessionTrackersModal}
+                  className="inline-flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-left shadow-sm transition-all"
+                  title="Open today’s tracker list"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-white border border-emerald-200 flex items-center justify-center shrink-0">
+                    <ListChecks className="w-5 h-5 text-emerald-600" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                      Today’s trackers
+                    </span>
+                    <span className="block text-sm font-extrabold tabular-nums text-slate-900 leading-tight">
+                      {sessionTrackersLoading ? "…" : sessionTrackers.length} tracker
+                      {!sessionTrackersLoading && sessionTrackers.length !== 1 ? "s" : ""}
+                    </span>
+                    <span className="block text-[11px] font-semibold text-slate-500">
+                      {sessionTrackersLoading
+                        ? "Loading…"
+                        : `Prod ${sessionTrackers
+                            .reduce((sum, t) => sum + (Number(t.production) || 0), 0)
+                            .toFixed(2)} · view list`}
                     </span>
                   </span>
                 </button>
@@ -2010,6 +2094,127 @@ const Tracker = ({ embedded = false }) => {
           </div>
         )}
 
+        {/* Full-day tracker list quick popup */}
+        {showSessionTrackersModal && (
+          <div className="fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
+              <div className="shrink-0 px-6 py-4 border-b border-slate-200 flex items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <ListChecks className="w-5 h-5 text-emerald-600" />
+                    Today’s trackers
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    All trackers you added today ({formatISTDateMedium(entryDate)}, IST)
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-2xl font-extrabold tabular-nums text-slate-900">
+                    {sessionTrackersLoading ? "…" : sessionTrackers.length}
+                  </p>
+                  <p className="text-xs font-semibold text-slate-500">
+                    tracker{sessionTrackers.length !== 1 ? "s" : ""} · prod{" "}
+                    {sessionTrackers
+                      .reduce((sum, t) => sum + (Number(t.production) || 0), 0)
+                      .toFixed(2)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSessionTrackersModal(false)}
+                  className="w-9 h-9 rounded-lg text-slate-500 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                  title="Close"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
+                {sessionTrackersLoading ? (
+                  <p className="text-sm text-slate-500">Loading today’s trackers…</p>
+                ) : sessionTrackers.length === 0 ? (
+                  <p className="text-sm text-slate-500">
+                    No trackers saved today yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2 pr-4 font-semibold">#</th>
+                          <th className="py-2 pr-4 font-semibold">Time</th>
+                          <th className="py-2 pr-4 font-semibold">Project</th>
+                          <th className="py-2 pr-4 font-semibold">Task</th>
+                          <th className="py-2 pr-4 font-semibold">Production</th>
+                          <th className="py-2 pr-4 font-semibold">File</th>
+                          <th className="py-2 font-semibold">Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sessionTrackers.map((row, idx) => (
+                          <tr key={row.tracker_id || idx} className="border-b border-slate-100">
+                            <td className="py-2.5 pr-4 font-semibold text-slate-700">
+                              {sessionTrackers.length - idx}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-800 whitespace-nowrap">
+                              {(() => {
+                                const when = formatISTDateTimeParts(row.updated_date || row.date_time);
+                                return (
+                                  <span className="inline-flex flex-col leading-tight">
+                                    <span className="font-semibold">{when.date}</span>
+                                    <span className="text-xs text-slate-500">{when.time}</span>
+                                  </span>
+                                );
+                              })()}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-800">{row.project_name || "—"}</td>
+                            <td className="py-2.5 pr-4 text-slate-700">{row.task_name || "—"}</td>
+                            <td className="py-2.5 pr-4 font-semibold tabular-nums text-emerald-800">
+                              {row.production != null ? Number(row.production).toFixed(2) : "—"}
+                            </td>
+                            <td className="py-2.5 pr-4">
+                              {row.tracker_file ? (
+                                <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
+                                  Yes
+                                </span>
+                              ) : (
+                                <span className="text-xs font-semibold text-slate-500">No</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 text-slate-600 max-w-[220px] truncate" title={row.notes || ""}>
+                              {row.notes || "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 px-6 py-3 border-t border-slate-200 flex justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => loadSessionTrackers()}
+                  disabled={sessionTrackersLoading}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${sessionTrackersLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSessionTrackersModal(false)}
+                  className="px-5 py-2.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold text-sm"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Add Tracker Modal */}
         {showModal && (
           <div className="fixed inset-0 z-50 bg-slate-900/40">
@@ -2035,6 +2240,14 @@ const Tracker = ({ embedded = false }) => {
                           this session: {sessionDuration.label}
                         </span>
                       )}
+                      <button
+                        type="button"
+                        onClick={openSessionTrackersModal}
+                        className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5 whitespace-nowrap hover:bg-emerald-100"
+                        title="View today’s tracker list"
+                      >
+                        {sessionTrackersLoading ? "…" : sessionTrackers.length} today
+                      </button>
                     </div>
                     <div className="flex items-center gap-2">
                       {noFileClock && (
