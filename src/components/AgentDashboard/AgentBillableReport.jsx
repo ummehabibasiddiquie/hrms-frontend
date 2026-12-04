@@ -190,8 +190,14 @@ const BillableReport = () => {
     }
   };
 
-  // State for tab toggle (must be first hook)
-  const [activeToggle, setActiveToggle] = useState('daily');
+  // State for tab toggle — restore last tab; rework clock forces QC Report
+  const [activeToggle, setActiveToggle] = useState(() => {
+    try {
+      return sessionStorage.getItem('agent_billable_active_tab') || 'daily';
+    } catch {
+      return 'daily';
+    }
+  });
 
   // Persist tab selection to sessionStorage
   useEffect(() => {
@@ -199,6 +205,28 @@ const BillableReport = () => {
       sessionStorage.setItem('agent_billable_active_tab', activeToggle);
     }
   }, [activeToggle]);
+
+  // Open rework/correction clock → always land on QC Report (like Tracker modal restore)
+  useEffect(() => {
+    if (!user?.user_id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await api.post('/rework/clock/status', {
+          logged_in_user_id: user.user_id,
+        });
+        if (cancelled) return;
+        if (res.data?.data?.session?.is_clocked_in) {
+          setActiveToggle('qc');
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.user_id]);
   
   // Helper function to get current month's first and last date
   const getCurrentMonthRange = () => {

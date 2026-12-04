@@ -2,6 +2,7 @@ import React from "react";
 import { useNavigate } from "react-router-dom";
 import Header from "../components/header/Header";
 import ClockFileReminder from "../components/AgentDashboard/ClockFileReminder";
+import ReworkClockRestore from "../components/AgentDashboard/ReworkClockRestore";
 import { useAuth } from "../context/AuthContext";
 import { ROUTES } from "../routes/paths";
 
@@ -19,6 +20,7 @@ const AppLayout = ({ children }) => {
       <Header currentUser={currentUser} handleLogout={handleLogout} />
       <main className="p-6 bg-slate-50">
         <ClockFileReminder />
+        <ReworkClockRestore />
         {children}
       </main>
     </>

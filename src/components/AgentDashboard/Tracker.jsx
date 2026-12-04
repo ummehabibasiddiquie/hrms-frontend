@@ -186,9 +186,11 @@ const Tracker = ({ embedded = false }) => {
   const [showUtilizationModal, setShowUtilizationModal] = useState(false);
   const [sopNotice, setSopNotice] = useState(null);
   const sopNoticeForRef = useRef("");
+  const [reworkLock, setReworkLock] = useState(null);
   const isClockedIn = Boolean(clockSession?.clock_in_at && !clockSession?.clock_out_at);
   const isClockedOut = Boolean(clockSession?.clock_out_at);
-  const trackerLocked = isClockedIn;
+  const reworkLocked = Boolean(reworkLock?.is_clocked_in);
+  const trackerLocked = isClockedIn || reworkLocked;
   const sessionMustFinish = isClockedIn || isClockedOut;
   const selectedProjectRow = projects.find((p) => String(p.project_id) === String(selectedProject));
   const noFileClock = isNoFileClockProject(selectedProjectRow);
@@ -286,7 +288,6 @@ const Tracker = ({ embedded = false }) => {
       const nextShift = String(clockSession.shift).toLowerCase() === "night" ? "night" : "day";
       if (shiftType !== nextShift) setShiftType(nextShift);
     }
-    loadSopNotice(tid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockSession?.project_id, clockSession?.task_id, clockSession?.shift, projects]);
 
@@ -299,6 +300,16 @@ const Tracker = ({ embedded = false }) => {
       if (session?.clock_in_at) setShowModal(true);
     } catch (error) {
       logError("[Tracker] Clock status failed:", error);
+    }
+  };
+
+  const loadReworkLock = async () => {
+    if (!user?.user_id) return;
+    try {
+      const res = await api.post("/rework/clock/status", { logged_in_user_id: user.user_id });
+      setReworkLock(res.data?.data?.session || null);
+    } catch (error) {
+      logError("[Tracker] Rework clock status failed:", error);
     }
   };
 
@@ -388,6 +399,10 @@ const Tracker = ({ embedded = false }) => {
   };
 
   const handleClockIn = async () => {
+    if (reworkLocked) {
+      toast.error("Finish your rework/correction upload before clocking in on Tracker");
+      return;
+    }
     if (!selectedProject || !selectedTask) {
       toast.error("Select project and task before clock-in");
       setTouched((prev) => ({ ...prev, selectedProject: true, selectedTask: true }));
@@ -405,11 +420,13 @@ const Tracker = ({ embedded = false }) => {
       });
       applyClockSession(res.data?.data?.session);
       toast.success("Clocked in");
+      // SOP notice only after a successful clock-in (not on task select).
       sopNoticeForRef.current = "";
       await loadSopNotice(selectedTask);
       loadDayUtilization();
     } catch (error) {
       toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not clock in"));
+      loadReworkLock();
     } finally {
       setClockBusy(false);
     }
@@ -528,6 +545,7 @@ const Tracker = ({ embedded = false }) => {
     if (user?.user_id) {
       fetchProjectsWithTasks();
       loadClockSession();
+      loadReworkLock();
       loadDayUtilization();
     }
   }, [user?.user_id]);
@@ -1273,6 +1291,7 @@ const Tracker = ({ embedded = false }) => {
       setDeleteConfirm(null);
       toast.success("Tracker deleted successfully!");
       log('[Tracker] Tracker deleted successfully');
+      loadDayUtilization();
     } catch (err) {
       const serverMsg = err?.response?.data?.message;
       const errorMsg = serverMsg || "Delete failed. Please try again.";
@@ -1413,6 +1432,29 @@ const Tracker = ({ embedded = false }) => {
         <div className="bg-white rounded-2xl shadow-xl border border-blue-100 overflow-hidden">
           {/* Table Header */}
           <div className="bg-white border-b border-slate-200 p-6">
+            {reworkLocked && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+                <p className="text-sm text-amber-900 font-medium">
+                  You are clocked in on {reworkLock?.label || "rework/correction"}
+                  {reworkLock?.project_name ? ` · ${reworkLock.project_name}` : ""}.
+                  Tracker is locked until you upload the corrected file.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem("agent_billable_active_tab", "qc");
+                    } catch {
+                      /* ignore */
+                    }
+                    window.location.href = "/dashboard?tab=billable_report";
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                >
+                  Continue rework
+                </button>
+              </div>
+            )}
             <div className="flex items-center justify-between mb-6">
               <div className="flex items-center gap-4">
                 <div className="w-12 h-12 bg-blue-100 rounded-xl flex items-center justify-center">
@@ -1466,16 +1508,27 @@ const Tracker = ({ embedded = false }) => {
 
                 <button
                   onClick={() => {
+                    if (reworkLocked) {
+                      toast.error("Finish your rework/correction upload before Tracker work");
+                      window.location.href = "/dashboard?tab=billable_report";
+                      return;
+                    }
                     setShowModal(true);
                   }}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-bold text-sm shadow-lg hover:shadow-xl transition-all duration-200 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white transform hover:scale-105 cursor-pointer"
-                  title={trackerLocked ? "Finish the clocked-in session first" : "Add new tracker"}
+                  title={
+                    reworkLocked
+                      ? "Finish rework/correction first"
+                      : trackerLocked
+                        ? "Finish the clocked-in session first"
+                        : "Add new tracker"
+                  }
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19"></line>
                     <line x1="5" y1="12" x2="19" y2="12"></line>
                   </svg>
-                  {trackerLocked ? "Continue session" : "Add Tracker"}
+                  {reworkLocked ? "Rework in progress" : trackerLocked ? "Continue session" : "Add Tracker"}
                 </button>
                 <button
                   onClick={handleExportToExcel}
@@ -1837,7 +1890,6 @@ const Tracker = ({ embedded = false }) => {
               <div className="bg-gradient-to-br from-purple-50 to-purple-100 border-2 border-purple-200 rounded-2xl p-6 shadow-md hover:shadow-xl hover:scale-105 transition-all duration-300">
                 <p className="text-xs font-bold text-purple-700 uppercase tracking-wider mb-2">Billable Hours</p>
                 <p className="text-4xl font-extrabold text-purple-900">{totals.billableHours.toFixed(2)}</p>
-                <p className="text-xs text-purple-800/80 mt-2">From production / tenure. Clocked hours are in Today’s hours.</p>
               </div>
             </div>
           </div>
@@ -1897,6 +1949,7 @@ const Tracker = ({ embedded = false }) => {
                     <table className="min-w-full text-sm">
                       <thead>
                         <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2 pr-4 font-semibold">Type</th>
                           <th className="py-2 pr-4 font-semibold">Project</th>
                           <th className="py-2 pr-4 font-semibold">Task</th>
                           <th className="py-2 pr-4 font-semibold">Hours</th>
@@ -1905,7 +1958,20 @@ const Tracker = ({ embedded = false }) => {
                       </thead>
                       <tbody>
                         {(dayUtilization?.rows || []).map((row, idx) => (
-                          <tr key={`${row.project_id}-${row.task_id}-${idx}`} className="border-b border-slate-100">
+                          <tr key={`${row.kind || "prod"}-${row.project_id}-${row.task_id}-${idx}`} className="border-b border-slate-100">
+                            <td className="py-2.5 pr-4">
+                              <span
+                                className={`text-xs font-semibold rounded-full px-2 py-0.5 border ${
+                                  row.kind === "rework"
+                                    ? "text-amber-800 bg-amber-50 border-amber-200"
+                                    : row.kind === "correction"
+                                      ? "text-indigo-800 bg-indigo-50 border-indigo-200"
+                                      : "text-slate-700 bg-slate-50 border-slate-200"
+                                }`}
+                              >
+                                {row.label || (row.kind === "rework" ? "Rework" : row.kind === "correction" ? "Correction" : "Production")}
+                              </span>
+                            </td>
                             <td className="py-2.5 pr-4 text-slate-800">{row.project_name || "-"}</td>
                             <td className="py-2.5 pr-4 text-slate-700">{row.task_name || "-"}</td>
                             <td className="py-2.5 pr-4 font-semibold tabular-nums text-slate-900">
@@ -2001,10 +2067,10 @@ const Tracker = ({ embedded = false }) => {
                     <button
                         type="button"
                         onClick={handleClockIn}
-                        disabled={clockBusy || isClockedIn || isClockedOut}
+                        disabled={clockBusy || isClockedIn || isClockedOut || reworkLocked}
                         className="px-4 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
                       >
-                        {clockBusy && !isClockedIn ? "Starting…" : "Clock in"}
+                        {clockBusy && !isClockedIn ? "Starting…" : reworkLocked ? "Rework locked" : "Clock in"}
                       </button>
                       </div>
                   </div>
@@ -2078,8 +2144,6 @@ const Tracker = ({ embedded = false }) => {
                         const taskValue = String(value);
                         setSelectedTask(taskValue);
                         handleBlur('selectedTask');
-                        sopNoticeForRef.current = "";
-                        loadSopNotice(taskValue);
                         log('[Tracker] Task selected:', taskValue);
                         setTimeout(() => {
                           const project = projects.find(p => String(p.project_id) === String(selectedProject));
