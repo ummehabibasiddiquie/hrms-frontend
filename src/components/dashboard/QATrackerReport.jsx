@@ -477,10 +477,19 @@ const QATrackerReport = () => {
     return isNaN(num) ? '0.00' : num.toFixed(2);
   };
 
-  const formatWorkedHours = (value) => {
-    if (value === null || value === undefined || value === '') return '—';
-    const num = Number(value);
-    return Number.isNaN(num) ? '—' : String(num);
+  const formatWorkedHours = (hours, minutes) => {
+    let totalMins = null;
+    if (minutes != null && minutes !== '' && !Number.isNaN(Number(minutes))) {
+      totalMins = Math.max(0, Math.floor(Number(minutes)));
+    } else if (hours != null && hours !== '' && !Number.isNaN(Number(hours))) {
+      totalMins = Math.max(0, Math.round(Number(hours) * 60));
+    }
+    if (totalMins == null) return '—';
+    const h = Math.floor(totalMins / 60);
+    const m = totalMins % 60;
+    if (h <= 0) return `${m} min`;
+    if (m === 0) return h === 1 ? '1 hour' : `${h} hours`;
+    return `${h} hour${h === 1 ? '' : 's'} ${m} min`;
   };
 
   // Custom Dropdown Component for Edit Modal (single select)
@@ -1409,9 +1418,7 @@ const QATrackerReport = () => {
           'Shift': shiftDisplay,
           'Per Hour Target': tracker.tenure_target || 0,
           'Production': tracker.production || 0,
-          'Worked Hours': tracker.worked_hours != null && tracker.worked_hours !== ''
-            ? Number(tracker.worked_hours)
-            : '',
+          'Worked Hours': formatWorkedHours(tracker.worked_hours, tracker.worked_minutes),
           'Billable Hours': tracker.billable_hours !== null && tracker.billable_hours !== undefined
             ? Number(tracker.billable_hours).toFixed(2)
             : "0.00",
@@ -1812,7 +1819,7 @@ const QATrackerReport = () => {
                           {formatDecimal(tracker.production)}
                         </td>
                         <td className="px-5 py-3 align-middle font-semibold text-slate-800 whitespace-nowrap">
-                          {formatWorkedHours(tracker.worked_hours)}
+                          {formatWorkedHours(tracker.worked_hours, tracker.worked_minutes)}
                         </td>
                         <td className="px-5 py-3 align-middle font-bold text-purple-700 whitespace-nowrap">
                           {formatDecimal(tracker.billable_hours)}
