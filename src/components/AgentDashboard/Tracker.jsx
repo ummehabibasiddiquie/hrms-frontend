@@ -1564,33 +1564,6 @@ const Tracker = ({ embedded = false }) => {
                 </button>
 
                 <button
-                  type="button"
-                  onClick={openSessionTrackersModal}
-                  className="inline-flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-left shadow-sm transition-all"
-                  title="Open today’s tracker list"
-                >
-                  <span className="w-9 h-9 rounded-lg bg-white border border-emerald-200 flex items-center justify-center shrink-0">
-                    <ListChecks className="w-5 h-5 text-emerald-600" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                      Today’s trackers
-                    </span>
-                    <span className="block text-sm font-extrabold tabular-nums text-slate-900 leading-tight">
-                      {sessionTrackersLoading ? "…" : sessionTrackers.length} tracker
-                      {!sessionTrackersLoading && sessionTrackers.length !== 1 ? "s" : ""}
-                    </span>
-                    <span className="block text-[11px] font-semibold text-slate-500">
-                      {sessionTrackersLoading
-                        ? "Loading…"
-                        : `Prod ${sessionTrackers
-                            .reduce((sum, t) => sum + (Number(t.production) || 0), 0)
-                            .toFixed(2)} · view list`}
-                    </span>
-                  </span>
-                </button>
-
-                <button
                   onClick={() => {
                     if (reworkLocked) {
                       toast.error("Finish your rework/correction upload before Tracker work");
