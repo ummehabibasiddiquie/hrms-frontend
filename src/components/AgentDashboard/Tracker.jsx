@@ -349,8 +349,9 @@ const Tracker = ({ embedded = false }) => {
           notes: tracker.notes || tracker.tracker_note || "",
         }))
         .sort((a, b) => {
-          const am = getISTParts(a.updated_date || a.date_time);
-          const bm = getISTParts(b.updated_date || b.date_time);
+          // Same field as Tracker listing / Tracker Report (not updated_date).
+          const am = getISTParts(a.date_time);
+          const bm = getISTParts(b.date_time);
           if (!am || !bm) return 0;
           const aMs = Date.UTC(am.year, am.month - 1, am.day, am.hours, am.minutes, am.seconds);
           const bMs = Date.UTC(bm.year, bm.month - 1, bm.day, bm.hours, bm.minutes, bm.seconds);
@@ -2133,7 +2134,9 @@ const Tracker = ({ embedded = false }) => {
                             </td>
                             <td className="py-2.5 pr-4 text-slate-800 whitespace-nowrap">
                               {(() => {
-                                const when = formatISTDateTimeParts(row.updated_date || row.date_time);
+                                // Use date_time only — updated_date can differ after edits/uploads
+                                // and was showing a different clock time than Tracker Report.
+                                const when = formatISTDateTimeParts(row.date_time);
                                 return (
                                   <span className="inline-flex flex-col leading-tight">
                                     <span className="font-semibold">{when.date}</span>
