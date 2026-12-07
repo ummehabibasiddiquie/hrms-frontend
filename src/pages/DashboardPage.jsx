@@ -494,7 +494,7 @@ const DashboardPage = ({
               tabs={[
                 {
                   id: 'sops',
-                  label: 'SOPs',
+                  label: 'ORG SOPs',
                   icon: BookOpen,
                   hidden: !canManageSops,
                 },

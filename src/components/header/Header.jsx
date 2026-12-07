@@ -384,7 +384,7 @@ const Header = ({
       (roleName.includes("asst") && !roleName.includes("team leader"));
     // Admin, Super Admin and Project Manager manage SOPs from Manage; everyone else views them here.
     if (roleId === 1 || roleId === 2 || roleId === 3 || roleId === 8) return moveAiLast(items);
-    const sops = { view: "SOPS", label: "SOPs", icon: BookOpen };
+    const sops = { view: "SOPS", label: "ORG SOPs", icon: BookOpen };
     const isFieldAgent =
       isAgent ||
       roleId === 6 ||

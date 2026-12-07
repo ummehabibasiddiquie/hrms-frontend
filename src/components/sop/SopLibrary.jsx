@@ -1,65 +1,22 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { BookOpen, Download, ExternalLink, FileText, Link2, Plus, Trash2, Upload } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { BookOpen, Download, FileText, Maximize2, Plus, Trash2, Upload } from "lucide-react";
 import { toast } from "react-hot-toast";
 import api from "../../services/api";
-import { canOpenInBrowser, openDocumentInBrowser } from "../../utils/openDocument";
 import { useAuth } from "../../context/AuthContext";
 import { getFriendlyErrorMessage } from "../../utils/errorMessages";
+import {
+  handleSopTocClick,
+  markScrollableSopTables,
+  openSopFullView,
+  ORG_SOP_CSS,
+  prepareOrgSopHtml,
+  SOP_CSS,
+} from "../common/TaskSopViewer";
 
-const emptyTopic = { title: "", description: "" };
-const emptyItem = { title: "", item_type: "link", link_url: "", file: null };
+const MAX_SOP_FILE_MB = 25;
+const MAX_SOP_FILE_BYTES = MAX_SOP_FILE_MB * 1024 * 1024;
 
-function openTarget(item) {
-  return item.item_type === "file" ? item.file_url : item.link_url;
-}
-
-const FILE_TYPES = {
-  ".doc": "application/msword",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".pdf": "application/pdf",
-  ".ppt": "application/vnd.ms-powerpoint",
-  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  ".xls": "application/vnd.ms-excel",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".txt": "text/plain",
-  ".csv": "text/csv",
-};
-
-function fileExtension(name) {
-  const match = String(name || "").toLowerCase().match(/(\.[a-z0-9]+)$/);
-  return match ? match[1] : "";
-}
-
-function downloadName(item) {
-  const extension = fileExtension(item.file_name);
-  const title = String(item.title || "")
-    .replace(/[\\/:*?"<>|]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!title) return item.file_name || `document${extension}`;
-  if (extension && title.toLowerCase().endsWith(extension)) return title;
-  return `${title}${extension}`;
-}
-
-async function downloadOriginalFile(item) {
-  const fileName = downloadName(item);
-  const response = await fetch(item.file_url);
-  if (!response.ok) throw new Error("download failed");
-  const bytes = await response.arrayBuffer();
-  const type = FILE_TYPES[fileExtension(fileName)] || "application/octet-stream";
-  const blob = new Blob([bytes], { type });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
+const emptyForm = { title: "", file: null };
 
 export default function SopLibrary() {
   const { user } = useAuth();
@@ -69,8 +26,8 @@ export default function SopLibrary() {
   const [loading, setLoading] = useState(true);
   const [activeTopicId, setActiveTopicId] = useState(null);
   const [topicForm, setTopicForm] = useState(null);
-  const [itemForm, setItemForm] = useState(null);
   const [saving, setSaving] = useState(false);
+  const sopArticleRef = useRef(null);
 
   const applyTopics = useCallback((next, preferredId) => {
     setTopics(next || []);
@@ -104,58 +61,42 @@ export default function SopLibrary() {
 
   const activeTopic = topics.find((topic) => topic.sop_topic_id === activeTopicId) || null;
 
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => markScrollableSopTables(sopArticleRef.current));
+    return () => window.cancelAnimationFrame(id);
+  }, [activeTopic?.html_body, activeTopicId]);
+
   const saveTopic = async (event) => {
     event.preventDefault();
-    setSaving(true);
-    try {
-      const res = await api.post("/sop/topic/save", {
-        logged_in_user_id: userId,
-        sop_topic_id: topicForm.sop_topic_id || undefined,
-        title: topicForm.title,
-        description: topicForm.description,
-      });
-      applyTopics(res?.data?.data?.topics || []);
-      setTopicForm(null);
-      toast.success("Topic saved");
-    } catch (error) {
-      toast.error(getFriendlyErrorMessage(error, "Could not save topic"));
-    } finally {
-      setSaving(false);
+    if (topicForm.file && Number(topicForm.file.size || 0) > MAX_SOP_FILE_BYTES) {
+      toast.error(`SOP Word file is too large. Maximum allowed size is ${MAX_SOP_FILE_MB} MB.`);
+      return;
     }
-  };
-
-  const removeTopic = async (topic) => {
-    if (!window.confirm(`Remove the topic “${topic.title}” and everything in it?`)) return;
-    try {
-      const res = await api.post("/sop/topic/delete", {
-        logged_in_user_id: userId,
-        sop_topic_id: topic.sop_topic_id,
-      });
-      applyTopics(res?.data?.data?.topics || []);
-      toast.success("Topic removed");
-    } catch (error) {
-      toast.error(getFriendlyErrorMessage(error, "Could not remove topic"));
+    if (!topicForm.sop_topic_id && !topicForm.file) {
+      toast.error("Upload a Word document (.docx) or a PDF");
+      return;
     }
-  };
-
-  const saveItem = async (event) => {
-    event.preventDefault();
+    const pickedName = String(topicForm.file?.name || "").toLowerCase();
+    if (topicForm.file && !pickedName.endsWith(".docx") && !pickedName.endsWith(".pdf")) {
+      toast.error("Upload a Word document (.docx) or a PDF");
+      return;
+    }
     setSaving(true);
     try {
       const form = new FormData();
       form.append("logged_in_user_id", String(userId));
-      form.append("sop_topic_id", String(activeTopic.sop_topic_id));
-      form.append("title", itemForm.title);
-      form.append("item_type", itemForm.item_type);
-      if (itemForm.item_type === "link") {
-        form.append("link_url", itemForm.link_url);
-      } else if (itemForm.file) {
-        form.append("file", itemForm.file);
-      }
-      const res = await api.post("/sop/item/save", form);
-      applyTopics(res?.data?.data?.topics || [], activeTopic.sop_topic_id);
-      setItemForm(null);
-      toast.success("SOP added");
+      if (topicForm.sop_topic_id) form.append("sop_topic_id", String(topicForm.sop_topic_id));
+      form.append("title", topicForm.title);
+      if (topicForm.file) form.append("file", topicForm.file);
+      const res = await api.post("/sop/topic/save", form);
+      const saved = res?.data?.data?.topics || [];
+      const createdId = saved.reduce(
+        (max, topic) => Math.max(max, Number(topic.sop_topic_id) || 0),
+        0,
+      );
+      applyTopics(saved, topicForm.sop_topic_id || createdId || undefined);
+      setTopicForm(null);
+      toast.success("SOP saved");
     } catch (error) {
       toast.error(getFriendlyErrorMessage(error, "Could not save SOP"));
     } finally {
@@ -163,40 +104,52 @@ export default function SopLibrary() {
     }
   };
 
-  const removeItem = async (item) => {
-    if (!window.confirm(`Remove “${item.title}”?`)) return;
+  const removeTopic = async (topic) => {
+    if (!window.confirm(`Remove the SOP “${topic.title}”?`)) return;
     try {
-      const res = await api.post("/sop/item/delete", {
+      const res = await api.post("/sop/topic/delete", {
         logged_in_user_id: userId,
-        sop_item_id: item.sop_item_id,
+        sop_topic_id: topic.sop_topic_id,
       });
-      applyTopics(res?.data?.data?.topics || [], activeTopicId);
+      applyTopics(res?.data?.data?.topics || []);
       toast.success("SOP removed");
     } catch (error) {
       toast.error(getFriendlyErrorMessage(error, "Could not remove SOP"));
     }
   };
 
+  const openFull = (topic) => {
+    if (!topic?.html_body) {
+      toast.error("Upload a Word document to view this SOP");
+      return;
+    }
+    openSopFullView(
+      { html_body: topic.html_body, original_file_name: topic.file_name, title: topic.title },
+      { label: "ORG SOPs", org: true },
+    );
+  };
+
   return (
     <div className="space-y-4">
+      <style>{SOP_CSS}{ORG_SOP_CSS}</style>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-800 flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-blue-600" />
-            Organization SOPs
+            ORG SOPs
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Topics for policies and procedures. Each item can be a link or a document.
+            Company policies. Select a name to read it here. Saving publishes it immediately, with no approval and no email.
           </p>
         </div>
         {canManage && (
           <button
             type="button"
-            onClick={() => setTopicForm({ ...emptyTopic })}
+            onClick={() => setTopicForm({ ...emptyForm })}
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
             <Plus className="w-4 h-4" />
-            New topic
+            New ORG SOP
           </button>
         )}
       </div>
@@ -204,10 +157,10 @@ export default function SopLibrary() {
       {loading ? (
         <p className="text-sm text-slate-500">Loading SOPs…</p>
       ) : (
-        <div className="grid gap-4 md:grid-cols-[240px_1fr]">
-          <aside className="rounded-xl border border-slate-200 bg-white p-2">
+        <div className="grid gap-4 lg:grid-cols-[260px_1fr] min-h-[560px]">
+          <aside className="rounded-xl border border-slate-200 bg-white p-2 max-h-[calc(100vh-220px)] overflow-y-auto">
             {topics.length === 0 && (
-              <p className="px-2 py-6 text-sm text-slate-500">No topics yet.</p>
+              <p className="px-2 py-6 text-sm text-slate-500">No SOPs yet.</p>
             )}
             {topics.map((topic) => (
               <button
@@ -221,155 +174,95 @@ export default function SopLibrary() {
                 }`}
               >
                 <span className="block truncate">{topic.title}</span>
-                <span className="text-xs text-slate-400">{topic.items?.length || 0} items</span>
+                {!topic.html_body && (
+                  <span className="text-xs text-amber-600">Word file needed</span>
+                )}
               </button>
             ))}
           </aside>
 
-          <section className="rounded-xl border border-slate-200 bg-white p-4 min-h-[280px]">
+          <section className="rounded-xl border border-slate-200 overflow-hidden min-h-[560px] max-h-[calc(100vh-220px)] flex flex-col bg-gradient-to-b from-indigo-50 to-slate-100">
             {!activeTopic && (
-              <p className="text-sm text-slate-500">
-                {canManage ? "Create a topic, then add links or documents under it." : "Nothing has been published yet."}
-              </p>
+              <div className="flex-1 flex flex-col items-center justify-center text-center px-6 text-slate-500">
+                <FileText className="w-8 h-8 mb-2 text-slate-300" />
+                <p className="text-sm">
+                  {canManage ? "Add an SOP, then upload its Word document." : "Nothing has been published yet."}
+                </p>
+              </div>
             )}
             {activeTopic && (
               <>
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
-                  <div>
-                    <h3 className="text-lg font-semibold text-slate-800">{activeTopic.title}</h3>
-                    {activeTopic.description && (
-                      <p className="mt-1 text-sm text-slate-500">{activeTopic.description}</p>
-                    )}
+                <div className="shrink-0 flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-indigo-100 bg-white/90">
+                  <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-700">ORG SOPs</p>
+                    <p className="text-sm font-semibold text-slate-800 truncate">{activeTopic.title}</p>
                   </div>
-                  <div className="flex gap-2">
-                    {canManage && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setItemForm({ ...emptyItem })}
-                          className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-100"
-                        >
-                          <Plus className="w-4 h-4" />
-                          Add SOP
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTopicForm({
-                            sop_topic_id: activeTopic.sop_topic_id,
-                            title: activeTopic.title,
-                            description: activeTopic.description || "",
-                          })}
-                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50"
-                        >
-                          Edit topic
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeTopic(activeTopic)}
-                          className="rounded-lg border border-red-200 px-2 py-1.5 text-red-600 hover:bg-red-50"
-                          aria-label="Remove topic"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <ul className="mt-3 divide-y divide-slate-100">
-                  {(activeTopic.items || []).length === 0 && (
-                    <li className="py-6 text-sm text-slate-500">No links or documents in this topic yet.</li>
+                  {activeTopic.html_body && (
+                    <button
+                      type="button"
+                      onClick={() => openFull(activeTopic)}
+                      className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      Full view
+                    </button>
                   )}
-                  {(activeTopic.items || []).map((item) => {
-                    const href = openTarget(item);
-                    return (
-                      <li key={item.sop_item_id} className="flex items-center justify-between gap-3 py-3">
-                        <div className="min-w-0">
-                          {item.item_type === "link" && href ? (
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block truncate font-medium text-blue-700 hover:underline"
-                            >
-                              {item.title}
-                            </a>
-                          ) : (
-                            <p className="truncate font-medium text-slate-800">{item.title}</p>
-                          )}
-                          {item.item_type === "link" && href ? (
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block truncate text-xs text-blue-600 hover:underline"
-                            >
-                              Open link
-                            </a>
-                          ) : (
-                            <p className="truncate text-xs text-slate-400">
-                              {item.file_name || "Document"}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          {href && item.item_type === "file" && canOpenInBrowser(href, item.file_name) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                openDocumentInBrowser(href, item.file_name).catch(() => {
-                                  toast.error("Could not open this file");
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                            >
-                              <FileText className="w-4 h-4" />
-                              Open
-                              <ExternalLink className="w-3 h-3" />
-                            </button>
-                          )}
-                          {href && item.item_type === "file" && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                downloadOriginalFile(item).catch(() => {
-                                  toast.error("Could not download this file");
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                              title="Download"
-                            >
-                              <Download className="w-4 h-4" />
-                              Download
-                            </button>
-                          )}
-                          {href && item.item_type !== "file" && (
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                            >
-                              <Link2 className="w-4 h-4" />
-                              Open
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                          {canManage && (
-                            <button
-                              type="button"
-                              onClick={() => removeItem(item)}
-                              className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
-                              aria-label="Remove SOP"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                  {activeTopic.file_url && (
+                    <a
+                      href={activeTopic.file_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download={activeTopic.file_name || "sop.docx"}
+                      className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download
+                    </a>
+                  )}
+                  {canManage && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setTopicForm({
+                          sop_topic_id: activeTopic.sop_topic_id,
+                          title: activeTopic.title,
+                          file: null,
+                        })}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeTopic(activeTopic)}
+                        className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                        aria-label="Remove SOP"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+                  {activeTopic.html_body ? (
+                    <article
+                      ref={sopArticleRef}
+                      className="task-sop-html org-sop-html mx-auto max-w-5xl bg-white shadow-md border border-slate-200 rounded-2xl px-5 py-6 sm:px-8"
+                      onClick={handleSopTocClick}
+                      dangerouslySetInnerHTML={{ __html: prepareOrgSopHtml(activeTopic.html_body) }}
+                    />
+                  ) : (
+                    <div className="h-full flex flex-col items-center justify-center text-center px-6 text-slate-500">
+                      <FileText className="w-8 h-8 mb-2 text-slate-300" />
+                      <p className="text-sm">
+                        {canManage
+                          ? "Upload a Word document or a PDF. A PDF is saved here as a Word file and shown as formatted steps."
+                          : "This SOP does not have a document yet."}
+                      </p>
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </section>
@@ -380,8 +273,11 @@ export default function SopLibrary() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <form onSubmit={saveTopic} className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
             <h3 className="text-lg font-semibold text-slate-800">
-              {topicForm.sop_topic_id ? "Edit topic" : "New topic"}
+              {topicForm.sop_topic_id ? "Edit ORG SOP" : "New ORG SOP"}
             </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Upload a Word file (.docx) or a PDF. A PDF is converted to Word and that Word file is saved. Up to {MAX_SOP_FILE_MB} MB. It is published as soon as you save. No approval and no email.
+            </p>
             <label className="mt-4 block text-sm text-slate-600">
               Title
               <input
@@ -389,94 +285,36 @@ export default function SopLibrary() {
                 value={topicForm.title}
                 onChange={(event) => setTopicForm({ ...topicForm, title: event.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                placeholder="Attendance, Leave, Quality…"
+                placeholder="Leave and Attendance"
               />
             </label>
             <label className="mt-3 block text-sm text-slate-600">
-              Description
-              <textarea
-                value={topicForm.description}
-                onChange={(event) => setTopicForm({ ...topicForm, description: event.target.value })}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                rows={3}
-              />
+              Word or PDF
+              {topicForm.sop_topic_id ? " — leave empty to keep the current file" : ""}
+              <span className="mt-1 flex items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-3 text-slate-500">
+                <Upload className="w-4 h-4 shrink-0" />
+                <input
+                  required={!topicForm.sop_topic_id}
+                  type="file"
+                  accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  onChange={(event) => setTopicForm({ ...topicForm, file: event.target.files?.[0] || null })}
+                  className="text-sm"
+                />
+              </span>
             </label>
+            <a
+              href="/templates/Task_SOP_Template.docx"
+              download
+              className="mt-2 inline-flex text-xs font-semibold text-blue-700 hover:underline"
+            >
+              Download SOP template
+            </a>
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={() => setTopicForm(null)} className="rounded-lg px-3 py-2 text-sm text-slate-600">
                 Cancel
               </button>
               <button type="submit" disabled={saving} className="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-60">
-                Save topic
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {itemForm && activeTopic && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={saveItem} className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
-            <h3 className="text-lg font-semibold text-slate-800">Add to {activeTopic.title}</h3>
-            <label className="mt-4 block text-sm text-slate-600">
-              Title
-              <input
-                required
-                value={itemForm.title}
-                onChange={(event) => setItemForm({ ...itemForm, title: event.target.value })}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                placeholder="Leave policy"
-              />
-            </label>
-            <div className="mt-3 flex gap-4 text-sm text-slate-700">
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="radio"
-                  checked={itemForm.item_type === "link"}
-                  onChange={() => setItemForm({ ...itemForm, item_type: "link", file: null })}
-                />
-                Link
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="radio"
-                  checked={itemForm.item_type === "file"}
-                  onChange={() => setItemForm({ ...itemForm, item_type: "file", link_url: "" })}
-                />
-                Document
-              </label>
-            </div>
-            {itemForm.item_type === "link" ? (
-              <label className="mt-3 block text-sm text-slate-600">
-                URL
-                <input
-                  required
-                  type="url"
-                  value={itemForm.link_url}
-                  onChange={(event) => setItemForm({ ...itemForm, link_url: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  placeholder="https://"
-                />
-              </label>
-            ) : (
-              <label className="mt-3 block text-sm text-slate-600">
-                File (PDF, PPT, DOC, or other document, up to 25 MB)
-                <span className="mt-1 flex items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-3 text-slate-500">
-                  <Upload className="w-4 h-4" />
-                  <input
-                    required
-                    type="file"
-                    onChange={(event) => setItemForm({ ...itemForm, file: event.target.files?.[0] || null })}
-                    className="text-sm"
-                  />
-                </span>
-              </label>
-            )}
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setItemForm(null)} className="rounded-lg px-3 py-2 text-sm text-slate-600">
-                Cancel
-              </button>
-              <button type="submit" disabled={saving} className="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-60">
-                Save SOP
+                {saving ? "Saving…" : "Save SOP"}
               </button>
             </div>
           </form>

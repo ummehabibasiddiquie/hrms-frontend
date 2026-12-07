@@ -3,7 +3,7 @@ import { BookOpen, FileText, Maximize2 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import api from "../../services/api";
 
-const SOP_CSS = `
+export const SOP_CSS = `
 .task-sop-html {
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   color: #1e293b;
@@ -193,7 +193,7 @@ function escapeHtml(value) {
 }
 
 /** Wrap bare tables so wide Word tables scroll and keep borders (old drafts too). */
-function prepareSopHtml(html) {
+export function prepareSopHtml(html) {
   if (!html) return "";
   return String(html).replace(/<table\b[\s\S]*?<\/table>/gi, (table) => {
     if (/sop-table-wrap/i.test(table)) return table;
@@ -201,14 +201,499 @@ function prepareSopHtml(html) {
   });
 }
 
-export function openSopFullView(sop, { draft = false } = {}) {
+function slugifySopHeading(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "section";
+}
+
+function unwrapTableCallouts(root) {
+  root.querySelectorAll("table p.sop-callout, table p.sop-check, table p.sop-note, table p.sop-tip, table p.sop-warning, table p.sop-important").forEach((node) => {
+    const text = (node.textContent || "").trim();
+    const plain = root.ownerDocument.createElement("p");
+    plain.textContent = text;
+    node.replaceWith(plain);
+  });
+}
+
+function looksLikeRealTableHeader(text) {
+  const lower = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!lower) return false;
+  if (/^[•\-*]/.test(lower)) return false;
+  if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b/.test(lower)) return false;
+  return /date of revision|version no|description of change|process step|document title|terminology|abbreviation|definition|responsibility|remarks|no\. of pay|leaves earned|sequence of warning|number of days|created\/|reviewed by|approved by/.test(lower);
+}
+
+/** Page-break leftover rows were saved as <thead>; turn those blue "headers" back into normal rows. */
+function demoteFalseTableHeaders(root) {
+  root.querySelectorAll("table").forEach((table) => {
+    const thead = table.querySelector("thead");
+    if (!thead) return;
+    const text = (thead.textContent || "").replace(/\s+/g, " ").trim();
+    if (looksLikeRealTableHeader(text)) return;
+
+    let tbody = table.querySelector("tbody");
+    if (!tbody) {
+      tbody = root.ownerDocument.createElement("tbody");
+      table.appendChild(tbody);
+    }
+    [...thead.querySelectorAll("tr")].forEach((row) => {
+      row.querySelectorAll("th").forEach((cell) => {
+        const td = root.ownerDocument.createElement("td");
+        td.innerHTML = cell.innerHTML;
+        cell.replaceWith(td);
+      });
+      tbody.insertBefore(row, tbody.firstChild);
+    });
+    thead.remove();
+  });
+}
+
+function collectFlowStepsFromNode(node) {
+  const steps = [];
+  if (!node || node.nodeType !== 1) return steps;
+  if (/^H[12]$/i.test(node.tagName)) return steps;
+  const push = (text) => {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length > 160) return;
+    if (/^flow chart$/i.test(clean)) return;
+    if (!steps.includes(clean)) steps.push(clean);
+  };
+  if (node.matches?.("table")) {
+    const rows = [...node.querySelectorAll("tr")];
+    const colCount = Math.max(...rows.map((row) => row.querySelectorAll("th,td").length), 0);
+    if (colCount <= 1) {
+      rows.forEach((row) => push(row.textContent));
+    }
+    return steps;
+  }
+  if (node.matches?.("ul,ol")) {
+    [...node.children].forEach((li) => push(li.textContent));
+    return steps;
+  }
+  if (node.matches?.("p")) {
+    push(node.textContent);
+    return steps;
+  }
+  if (node.matches?.("figure,img,div.sop-table-wrap")) return steps;
+  node.querySelectorAll?.("li, p").forEach((el) => {
+    if (el.closest("table") && el.closest("table").querySelectorAll("th,td").length > 2) return;
+    push(el.textContent);
+  });
+  return steps;
+}
+
+function buildFlowHtml(doc, steps) {
+  const wrap = doc.createElement("div");
+  wrap.className = "sop-flow";
+  steps.forEach((step, index) => {
+    const box = doc.createElement("div");
+    const lower = step.toLowerCase();
+    box.className = `sop-flow-step${lower === "start" || lower === "end" ? " sop-flow-terminal" : ""}`;
+    box.textContent = step;
+    wrap.appendChild(box);
+    if (index < steps.length - 1) {
+      const arrow = doc.createElement("div");
+      arrow.className = "sop-flow-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "↓";
+      wrap.appendChild(arrow);
+    }
+  });
+  return wrap;
+}
+
+/** Keep the original flow diagram image; only build text steps when no image exists. */
+function enhanceOrgFlowDiagrams(root) {
+  const headings = [...root.querySelectorAll("h1, h2")];
+  headings.forEach((heading) => {
+    const title = (heading.textContent || "").replace(/\s+/g, " ").trim();
+    if (!/process flow|flow chart/i.test(title)) return;
+
+    const blockNodes = [];
+    let node = heading.nextSibling;
+    while (node && !(node.nodeType === 1 && /^H[12]$/i.test(node.tagName))) {
+      if (node.nodeType === 1) blockNodes.push(node);
+      node = node.nextSibling;
+    }
+
+    const flowImages = [];
+    blockNodes.forEach((el) => {
+      if (el.matches?.("figure.sop-shot, img")) flowImages.push(el);
+      el.querySelectorAll?.("figure.sop-shot, img").forEach((img) => flowImages.push(img));
+    });
+
+    // Prefer the real diagram image from the PDF/Word file.
+    if (flowImages.length) {
+      flowImages.forEach((el) => {
+        let figure = el.closest?.("figure") || (el.matches?.("figure") ? el : null);
+        let img = el.matches?.("img") ? el : figure?.querySelector?.("img");
+        if (!figure && img) {
+          figure = root.ownerDocument.createElement("figure");
+          figure.className = "sop-shot sop-flow-shot";
+          const label = root.ownerDocument.createElement("span");
+          label.className = "sop-shot-label";
+          label.textContent = "Process flow";
+          img.parentNode?.insertBefore(figure, img);
+          figure.appendChild(label);
+          figure.appendChild(img);
+        }
+        if (!figure || !img) return;
+        figure.classList.add("sop-flow-shot");
+        const label = figure.querySelector(".sop-shot-label");
+        if (label) label.textContent = "Process flow";
+        img.removeAttribute("width");
+        img.removeAttribute("height");
+        img.style.width = "100%";
+        img.style.maxWidth = "100%";
+        img.style.height = "auto";
+        img.setAttribute("loading", "eager");
+        // Open the full diagram in a new tab when the text is still hard to read.
+        if (!figure.querySelector("a.sop-flow-open") && img.getAttribute("src")) {
+          const open = root.ownerDocument.createElement("a");
+          open.className = "sop-flow-open";
+          open.href = img.getAttribute("src");
+          open.target = "_blank";
+          open.rel = "noopener noreferrer";
+          open.textContent = "Open larger diagram";
+          figure.appendChild(open);
+        }
+      });
+      // Drop stray empty paragraphs / junk letters around the diagram.
+      blockNodes.forEach((el) => {
+        if (el.matches?.("p") && !(el.textContent || "").trim()) el.remove();
+        if (el.matches?.("p") && /^[a-z]$/i.test((el.textContent || "").trim())) el.remove();
+      });
+      return;
+    }
+
+    let steps = [];
+    blockNodes.forEach((el) => {
+      steps.push(...collectFlowStepsFromNode(el.matches?.("div.sop-table-wrap") ? el.querySelector("table") || el : el));
+    });
+    steps = steps.filter((step, index, all) => step && all.indexOf(step) === index);
+    if (steps.length < 2) return;
+
+    const flow = buildFlowHtml(root.ownerDocument, steps);
+    blockNodes.forEach((el) => el.remove());
+    if (heading.nextSibling) heading.parentNode.insertBefore(flow, heading.nextSibling);
+    else heading.parentNode.appendChild(flow);
+  });
+}
+
+function addOrgContentsIndex(root) {
+  const headings = [...root.querySelectorAll("h1, h2")];
+  if (!headings.length) return;
+  const used = new Set();
+  const sections = [];
+  headings.forEach((heading, index) => {
+    const label = (heading.textContent || "").replace(/\s+/g, " ").trim();
+    if (!label) return;
+    const lowered = label.toLowerCase();
+    if (index === 0 && !/^\d+(\.\d+)*\.?\s+/.test(label) && !["document information", "revision history"].includes(lowered)) {
+      return;
+    }
+    if (["contents", "content", "index", "table of contents"].includes(lowered)) return;
+    let id = heading.getAttribute("id") || `sop-${slugifySopHeading(label)}`;
+    let unique = id;
+    let n = 2;
+    while (used.has(unique)) {
+      unique = `${id}-${n}`;
+      n += 1;
+    }
+    used.add(unique);
+    heading.setAttribute("id", unique);
+    sections.push({ id: unique, label });
+  });
+  if (!sections.length) return;
+
+  const itemsHtml = sections
+    .map((section) => `<li><a href="#${section.id}">${escapeHtml(section.label)}</a></li>`)
+    .join("");
+  const tocHtml = `<h2 class="sop-index-title">Contents</h2><ul class="sop-toc">${itemsHtml}</ul>`;
+  const existingToc = root.querySelector("ul.sop-toc");
+  if (existingToc) {
+    existingToc.outerHTML = `<ul class="sop-toc">${itemsHtml}</ul>`;
+    return;
+  }
+  let insertBefore = null;
+  for (const heading of headings) {
+    const label = (heading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (/^\d+(\.\d+)*\.?\s+/.test(label) || label === "introduction") {
+      insertBefore = heading;
+      break;
+    }
+  }
+  const wrapper = root.ownerDocument.createElement("div");
+  wrapper.innerHTML = tocHtml;
+  const nodes = [...wrapper.childNodes];
+  if (insertBefore?.parentNode) nodes.forEach((child) => insertBefore.parentNode.insertBefore(child, insertBefore));
+  else nodes.forEach((child) => root.appendChild(child));
+}
+
+/** ORG SOP only: Contents links, clearer tables, and a proper Process Flow diagram. */
+export function prepareOrgSopHtml(html) {
+  if (!html) return "";
+  const next = prepareSopHtml(html);
+  if (typeof DOMParser === "undefined") return next;
+  try {
+    const parsed = new DOMParser().parseFromString(`<div id="sop-root">${next}</div>`, "text/html");
+    const root = parsed.getElementById("sop-root");
+    if (!root) return next;
+    unwrapTableCallouts(root);
+    demoteFalseTableHeaders(root);
+    enhanceOrgFlowDiagrams(root);
+    addOrgContentsIndex(root);
+    root.querySelectorAll("h1, h2").forEach((heading) => {
+      if (!/\bintroduction\b/i.test(heading.textContent || "")) return;
+      const p = heading.nextElementSibling;
+      if (p?.matches?.("p") && !p.classList.contains("sop-intro")) p.classList.add("sop-intro");
+    });
+    return root.innerHTML;
+  } catch {
+    return next;
+  }
+}
+
+/** Extra CSS used only by Organization SOPs. */
+export const ORG_SOP_CSS = `
+.org-sop-html h1.sop-index-title,
+.org-sop-html h2.sop-index-title {
+  background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 100%);
+  border: 1px solid #dbeafe;
+  border-left: 4px solid #2563eb;
+  border-radius: 12px;
+  padding: 0.7rem 0.9rem;
+  margin: 1.1rem 0 0.75rem;
+}
+.org-sop-html ul.sop-toc {
+  list-style: none;
+  margin: 0 0 1.2rem;
+  padding: 0.55rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  counter-reset: sop-toc-step;
+}
+.org-sop-html ul.sop-toc > li {
+  position: relative;
+  margin: 0 0 0.35rem;
+  padding: 0;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  font-weight: 600;
+  overflow: hidden;
+}
+.org-sop-html ul.sop-toc > li > a {
+  display: block;
+  padding: 0.65rem 0.85rem 0.65rem 2.7rem;
+  color: #1e3a8a;
+  text-decoration: none;
+}
+.org-sop-html ul.sop-toc > li > a:hover { background: #eff6ff; color: #1d4ed8; }
+.org-sop-html ul.sop-toc > li:last-child { margin-bottom: 0; }
+.org-sop-html ul.sop-toc > li::before {
+  content: counter(sop-toc-step);
+  counter-increment: sop-toc-step;
+  position: absolute;
+  left: 0.65rem;
+  top: 0.6rem;
+  width: 1.55rem;
+  height: 1.55rem;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.55rem;
+  text-align: center;
+}
+.org-sop-html h1[id],
+.org-sop-html h2[id] { scroll-margin-top: 12px; }
+.org-sop-html p.sop-intro {
+  font-size: 1.02rem;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  margin: 0 0 1rem;
+}
+.org-sop-html .sop-table-wrap {
+  position: relative;
+  scrollbar-gutter: stable;
+}
+.org-sop-html .sop-table-wrap.is-scrollable {
+  box-shadow: inset -18px 0 16px -16px rgba(37, 99, 235, 0.45);
+}
+.org-sop-html .sop-table-wrap.is-scrollable::after {
+  content: "More columns →";
+  pointer-events: none;
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  z-index: 4;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.org-sop-html table,
+.org-sop-html table.sop-table {
+  width: 100%;
+  table-layout: auto;
+}
+.org-sop-html th,
+.org-sop-html td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 6.5rem;
+}
+.org-sop-html th:first-child,
+.org-sop-html td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: #fff;
+  box-shadow: 6px 0 10px -8px rgba(15, 23, 42, 0.35);
+  min-width: 8.5rem;
+  max-width: 14rem;
+}
+.org-sop-html th:first-child { background: #dbeafe; z-index: 3; }
+/* Keep body rows plain white in ORG SOPs — no blue/gray zebra striping. */
+.org-sop-html tbody tr td,
+.org-sop-html tbody tr:nth-child(even) td,
+.org-sop-html tbody tr:nth-child(odd) td,
+.org-sop-html tbody tr:nth-child(even) td:first-child,
+.org-sop-html tbody tr:nth-child(odd) td:first-child {
+  background: #fff;
+}
+.org-sop-html tbody tr:hover td,
+.org-sop-html tbody tr:hover td:first-child {
+  background: #f8fafc;
+}
+.org-sop-html .sop-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  margin: 0.85rem 0 1.25rem;
+  padding: 1rem 0.75rem;
+  background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 100%);
+  border: 1px solid #dbeafe;
+  border-radius: 16px;
+}
+.org-sop-html .sop-flow-step {
+  width: min(100%, 28rem);
+  text-align: center;
+  padding: 0.75rem 1rem;
+  background: #fff;
+  border: 1px solid #93c5fd;
+  border-radius: 12px;
+  color: #1e3a8a;
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+.org-sop-html .sop-flow-step.sop-flow-terminal {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #fff;
+}
+.org-sop-html .sop-flow-arrow {
+  color: #2563eb;
+  font-size: 1.1rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0.1rem 0;
+}
+.org-sop-html figure.sop-flow-shot {
+  margin: 0.85rem -0.25rem 1.25rem;
+  padding: 1.1rem 0.75rem 1.25rem;
+  background: #f8fafc;
+  border: 1px solid #dbeafe;
+  border-radius: 16px;
+  text-align: center;
+}
+.org-sop-html figure.sop-flow-shot .sop-shot-label {
+  display: block;
+  margin: 0 0 0.75rem;
+  text-align: left;
+}
+.org-sop-html figure.sop-flow-shot img {
+  display: block;
+  margin: 0 auto;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 28rem;
+  object-fit: contain;
+  object-position: center top;
+  background: #fff;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  cursor: zoom-in;
+}
+.org-sop-html figure.sop-flow-shot a.sop-flow-open {
+  display: inline-flex;
+  margin-top: 0.75rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+`;
+
+/** Mark wide tables so the “More columns” hint only appears when needed. */
+export function markScrollableSopTables(root) {
+  if (!root?.querySelectorAll) return;
+  root.querySelectorAll(".sop-table-wrap").forEach((wrap) => {
+    const needsScroll = wrap.scrollWidth > wrap.clientWidth + 8;
+    wrap.classList.toggle("is-scrollable", needsScroll);
+  });
+}
+
+/** Scroll inside the SOP panel when an Index link is clicked. */
+export function handleSopTocClick(event) {
+  const link = event.target?.closest?.("a[href^='#']");
+  if (!link) return;
+  const href = link.getAttribute("href") || "";
+  if (!href.startsWith("#") || href.length < 2) return;
+  const root = event.currentTarget;
+  const target = root.querySelector(href) || document.getElementById(href.slice(1));
+  if (!target) return;
+  event.preventDefault();
+  const scroller = root.closest(".overflow-y-auto") || root;
+  const rootTop = scroller.getBoundingClientRect().top;
+  const targetTop = target.getBoundingClientRect().top;
+  scroller.scrollTo({
+    top: scroller.scrollTop + (targetTop - rootTop) - 12,
+    behavior: "smooth",
+  });
+}
+
+export function openSopFullView(sop, { draft = false, label: labelOverride, org = false } = {}) {
   const fileName = draft ? sop?.draft_file_name : sop?.original_file_name;
-  const html = prepareSopHtml(draft ? sop?.draft_html_body : sop?.html_body);
-  const displayName = String(fileName || "")
+  const rawHtml = draft ? sop?.draft_html_body : sop?.html_body;
+  const html = org ? prepareOrgSopHtml(rawHtml) : prepareSopHtml(rawHtml);
+  const displayName = String(fileName || sop?.title || "")
     .replace(/\.docx$/i, "")
     .trim();
   const title = escapeHtml(displayName || (draft ? "Pending SOP (not approved)" : "Task SOP"));
-  const label = draft ? "Pending SOP — not approved yet" : "Task SOP — approved";
+  const label = escapeHtml(labelOverride || (draft ? "Pending SOP — not approved yet" : "Task SOP — approved"));
   const wrapBg = draft ? "#fffbeb" : "#fff";
   const wrapBorder = draft ? "#f59e0b" : "#e2e8f0";
   const page = `<!DOCTYPE html>
@@ -223,6 +708,7 @@ export function openSopFullView(sop, { draft = false } = {}) {
     header h1 { margin: 4px 0 0; font-size: 20px; font-family: "Segoe UI", system-ui, sans-serif; font-weight: 700; color: #0f172a; }
     .wrap { max-width: min(1100px, 96vw); margin: 24px auto; background: ${wrapBg}; padding: 28px 32px; border: 1px solid ${wrapBorder}; border-radius: 16px; box-shadow: 0 10px 30px rgba(15,23,42,.06); overflow: visible; }
     ${SOP_CSS}
+    ${org ? ORG_SOP_CSS : ""}
   </style>
 </head>
 <body>
@@ -230,7 +716,18 @@ export function openSopFullView(sop, { draft = false } = {}) {
     <p>${label}</p>
     <h1>${title}</h1>
   </header>
-  <article class="task-sop-html wrap">${html || ""}</article>
+  <article class="task-sop-html ${org ? "org-sop-html" : ""} wrap" id="sop-article">${html || ""}</article>
+  <script>
+    document.getElementById("sop-article")?.addEventListener("click", function (event) {
+      var link = event.target.closest && event.target.closest("a[href^='#']");
+      if (!link) return;
+      var id = (link.getAttribute("href") || "").slice(1);
+      var target = id && document.getElementById(id);
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  </script>
 </body>
 </html>`;
   const blob = new Blob([page], { type: "text/html" });
