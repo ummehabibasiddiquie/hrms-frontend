@@ -514,7 +514,8 @@ export const ORG_SOP_CSS = `
   text-align: center;
 }
 .org-sop-html h1[id],
-.org-sop-html h2[id] { scroll-margin-top: 12px; }
+.org-sop-html h2[id],
+.org-sop-html h3[id] { scroll-margin-top: 1.25rem; }
 .org-sop-html p.sop-intro {
   font-size: 1.02rem;
   color: #334155;
@@ -680,7 +681,7 @@ export function handleSopTocClick(event) {
   const rootTop = scroller.getBoundingClientRect().top;
   const targetTop = target.getBoundingClientRect().top;
   scroller.scrollTo({
-    top: scroller.scrollTop + (targetTop - rootTop) - 12,
+    top: scroller.scrollTop + (targetTop - rootTop) - 24,
     behavior: "smooth",
   });
 }
@@ -702,31 +703,67 @@ export function openSopFullView(sop, { draft = false, label: labelOverride, org 
   <meta charset="utf-8" />
   <title>${title}</title>
   <style>
+    :root { --sop-full-header-h: 4.75rem; }
     body { margin: 0; background: linear-gradient(180deg, ${draft ? "#fef3c7" : "#e0e7ff"} 0%, #f1f5f9 28%); color: #1e293b; }
-    header { position: sticky; top: 0; background: rgba(255,255,255,.92); backdrop-filter: blur(8px); border-bottom: 1px solid #e2e8f0; padding: 14px 28px; z-index: 1; }
+    header {
+      position: sticky;
+      top: 0;
+      background: #fff;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 14px 28px;
+      z-index: 50;
+    }
     header p { margin: 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: ${draft ? "#b45309" : "#2563eb"}; font-weight: 700; }
     header h1 { margin: 4px 0 0; font-size: 20px; font-family: "Segoe UI", system-ui, sans-serif; font-weight: 700; color: #0f172a; }
     .wrap { max-width: min(1100px, 96vw); margin: 24px auto; background: ${wrapBg}; padding: 28px 32px; border: 1px solid ${wrapBorder}; border-radius: 16px; box-shadow: 0 10px 30px rgba(15,23,42,.06); overflow: visible; }
     ${SOP_CSS}
     ${org ? ORG_SOP_CSS : ""}
+    /* Keep sticky table chrome under the page header, not over it. */
+    .task-sop-html th { top: var(--sop-full-header-h); z-index: 2; }
+    .org-sop-html th:first-child { z-index: 3; }
+    .org-sop-html td:first-child { z-index: 1; }
+    .task-sop-html h1[id],
+    .task-sop-html h2[id],
+    .task-sop-html h3[id],
+    .org-sop-html h1[id],
+    .org-sop-html h2[id],
+    .org-sop-html h3[id] {
+      scroll-margin-top: calc(var(--sop-full-header-h) + 12px);
+    }
   </style>
 </head>
 <body>
-  <header>
+  <header id="sop-full-header">
     <p>${label}</p>
     <h1>${title}</h1>
   </header>
   <article class="task-sop-html ${org ? "org-sop-html" : ""} wrap" id="sop-article">${html || ""}</article>
   <script>
-    document.getElementById("sop-article")?.addEventListener("click", function (event) {
-      var link = event.target.closest && event.target.closest("a[href^='#']");
-      if (!link) return;
-      var id = (link.getAttribute("href") || "").slice(1);
-      var target = id && document.getElementById(id);
-      if (!target) return;
-      event.preventDefault();
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    (function () {
+      var header = document.getElementById("sop-full-header");
+      function syncHeaderHeight() {
+        if (!header) return;
+        document.documentElement.style.setProperty(
+          "--sop-full-header-h",
+          Math.ceil(header.getBoundingClientRect().height) + "px"
+        );
+      }
+      syncHeaderHeight();
+      window.addEventListener("resize", syncHeaderHeight);
+
+      document.getElementById("sop-article")?.addEventListener("click", function (event) {
+        var link = event.target.closest && event.target.closest("a[href^='#']");
+        if (!link) return;
+        var id = (link.getAttribute("href") || "").slice(1);
+        var target = id && document.getElementById(id);
+        if (!target) return;
+        event.preventDefault();
+        syncHeaderHeight();
+        var offset = (header ? header.offsetHeight : 0) + 12;
+        var top = target.getBoundingClientRect().top + window.pageYOffset - offset;
+        window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      });
+    })();
   </script>
 </body>
 </html>`;
