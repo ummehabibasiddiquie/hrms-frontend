@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Download, Eye, FileText, Trash2, Upload, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Download, Eye, FileText, History, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { toast } from "react-hot-toast";
 import api from "../../../../services/api";
 import { getFriendlyErrorMessage } from "../../../../utils/errorMessages";
 import { openSopFullView } from "../../../common/TaskSopViewer";
+import { formatISTDateTimeParts } from "../../../../utils/dateTimeIST";
 
 /** Keep in sync with backend task_sop.MAX_SOP_FILE_MB */
 const MAX_SOP_FILE_MB = 25;
@@ -18,7 +19,31 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   const [changeNote, setChangeNote] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [currentVersion, setCurrentVersion] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [viewingHistoryId, setViewingHistoryId] = useState(null);
+  const [restoringHistoryId, setRestoringHistoryId] = useState(null);
   const inputRef = useRef(null);
+
+  const loadHistory = async () => {
+    if (!taskId || !userId) return;
+    setHistoryLoading(true);
+    try {
+      const res = await api.post("/task_sop/history", {
+        logged_in_user_id: userId,
+        task_id: taskId,
+      });
+      setCurrentVersion(res.data?.data?.current || null);
+      setHistory(res.data?.data?.history || []);
+    } catch {
+      setCurrentVersion(null);
+      setHistory([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
 
   const load = async () => {
     if (!taskId || !userId) return;
@@ -30,9 +55,15 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       });
       const data = res.data?.data || {};
       setSop(data.sop || null);
-      setCanManage(Boolean(data.can_manage));
+      const manageable = Boolean(data.can_manage);
+      setCanManage(manageable);
       setFile(null);
       setChangeNote(data.sop?.draft_change_note || "");
+      if (manageable) {
+        loadHistory();
+      } else {
+        setHistory([]);
+      }
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Could not load task SOP"));
     } finally {
@@ -99,6 +130,10 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       toast.error("Upload a Word document (.docx) to save as draft");
       return;
     }
+    if (!changeNote.trim()) {
+      toast.error("Please enter what changed in this SOP version");
+      return;
+    }
     if (file && Number(file.size || 0) > MAX_SOP_FILE_BYTES) {
       toast.error(SOP_FILE_TOO_LARGE_MSG);
       return;
@@ -153,6 +188,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         task_id: taskId,
       });
       applySop(res.data?.data?.sop);
+      loadHistory();
       toast.success("SOP approved. Agents now see this version.");
       onSopChanged?.(res.data?.data?.sop);
       onDone?.();
@@ -184,6 +220,10 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
 
   const handleDelete = async () => {
     if (!sop) return;
+    const ok = window.confirm(
+      "Remove the live SOP for this task? It will be archived in Version History and agents will no longer see it."
+    );
+    if (!ok) return;
     setSaving(true);
     try {
       await api.post("/task_sop/delete", {
@@ -191,6 +231,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         task_id: taskId,
       });
       applySop(null);
+      loadHistory();
       toast.success("Task SOP removed");
       onSopChanged?.(null);
       onDone?.();
@@ -199,6 +240,60 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleViewVersion = async (ver) => {
+    if (!ver?.history_id) return;
+    setViewingHistoryId(ver.history_id);
+    try {
+      const res = await api.post("/task_sop/history/get", {
+        logged_in_user_id: userId,
+        history_id: ver.history_id,
+      });
+      const full = res.data?.data?.version;
+      if (!full?.html_body) {
+        toast.error("No HTML preview for this version. Download the Word file instead.");
+        return;
+      }
+      openSopFullView({
+        ...full,
+        title: `v${full.version_no} — ${full.original_file_name || full.title || "Task SOP"}`,
+      });
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Could not open SOP version"));
+    } finally {
+      setViewingHistoryId(null);
+    }
+  };
+
+  const handleRestoreVersion = async (ver) => {
+    if (!ver?.history_id) return;
+    const ok = window.confirm(
+      `Restore v${ver.version_no} (${ver.original_file_name || "SOP"}) as a draft?\n\nAnother checker will need to approve it before agents see it.`
+    );
+    if (!ok) return;
+    setRestoringHistoryId(ver.history_id);
+    try {
+      const res = await api.post("/task_sop/restore", {
+        logged_in_user_id: userId,
+        history_id: ver.history_id,
+      });
+      applySop(res.data?.data?.sop);
+      toast.success(
+        res.data?.message || `v${ver.version_no} restored as draft. Another checker must approve it.`
+      );
+      onSopChanged?.(res.data?.data?.sop);
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Could not restore SOP version"));
+    } finally {
+      setRestoringHistoryId(null);
+    }
+  };
+
+  const formatVersionDate = (value) => {
+    if (!value) return "";
+    const parts = formatISTDateTimeParts(value);
+    return parts.time ? `${parts.date} · ${parts.time}` : parts.date;
   };
 
   if (!taskId) return null;
@@ -367,15 +462,16 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                   {sop?.has_draft || sop?.has_approved ? "Upload new draft .docx" : "Upload .docx"}
                 </button>
                 <label className="block text-xs font-semibold text-slate-500 mt-2 mb-1 text-left">
-                  What changed (optional)
+                  What changed <span className="text-red-500">*</span>
                 </label>
                 <textarea
                   value={changeNote}
                   onChange={(e) => setChangeNote(e.target.value)}
                   rows={2}
                   maxLength={500}
+                  required
                   className="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5"
-                  placeholder="Agents and checkers will see this with the yellow pending section."
+                  placeholder="Required: describe what changed in this version (e.g. Initial SOP, updated step 4)..."
                 />
               </>
             )}
@@ -404,6 +500,215 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
               </button>
             </div>
           )}
+
+          {canManage && (
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryOpen(true);
+                  loadHistory();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:border-blue-300 hover:text-blue-700 transition-colors"
+              >
+                <History className="w-3.5 h-3.5 text-slate-500" />
+                Version history ({historyLoading ? "…" : history.length + (currentVersion ? 1 : 0)})
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {canManage && historyOpen && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setHistoryOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50/80">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0">
+                  <History className="w-4 h-4 text-blue-600" />
+                </div>
+                <div className="min-w-0 text-left">
+                  <h4 className="text-sm font-bold text-slate-800 truncate">
+                    SOP Version History
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {historyLoading
+                      ? "Loading versions…"
+                      : `${history.length + (currentVersion ? 1 : 0)} version${
+                          history.length + (currentVersion ? 1 : 0) === 1 ? "" : "s"
+                        }`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
+                aria-label="Close version history"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1 space-y-2.5">
+              {historyLoading ? (
+                <p className="text-xs text-slate-500 py-8 text-center">Loading version history…</p>
+              ) : !currentVersion && history.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  No approved SOP versions yet. Approved SOPs and previous versions appear here automatically.
+                </p>
+              ) : (
+                <>
+                  {currentVersion && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-left space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-bold">
+                          v{currentVersion.version_no} · Current
+                        </span>
+                        <span className="text-xs font-semibold text-slate-800 truncate min-w-0 flex-1">
+                          {currentVersion.original_file_name || currentVersion.title || `Version ${currentVersion.version_no}`}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!sop?.html_body) {
+                                toast.error("No HTML preview for this SOP yet. Download the Word file instead.");
+                                return;
+                              }
+                              openSopFullView(sop);
+                            }}
+                            disabled={!currentVersion.has_html}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-40"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            View
+                          </button>
+                          {currentVersion.original_file_url ? (
+                            <a
+                              href={currentVersion.original_file_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={currentVersion.original_file_name || `task-sop-v${currentVersion.version_no}.docx`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download
+                            </a>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
+                        {(currentVersion.added_at || currentVersion.added_by_name) && (
+                          <span>
+                            Added {currentVersion.added_at ? formatVersionDate(currentVersion.added_at) : ""}
+                            {currentVersion.added_by_name ? ` by ${currentVersion.added_by_name}` : ""}
+                          </span>
+                        )}
+                        {currentVersion.approved_at && (
+                          <span>
+                            Approved {formatVersionDate(currentVersion.approved_at)}
+                            {currentVersion.approved_by_name ? ` by ${currentVersion.approved_by_name}` : ""}
+                          </span>
+                        )}
+                      </div>
+                      {currentVersion.change_note && (
+                        <p className="text-xs text-slate-700 italic">“{currentVersion.change_note}”</p>
+                      )}
+                    </div>
+                  )}
+                  {history.map((ver) => (
+                    <div
+                      key={ver.history_id}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[11px] font-bold">
+                          v{ver.version_no}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-800 truncate min-w-0 flex-1">
+                          {ver.original_file_name || ver.title || `Version ${ver.version_no}`}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleViewVersion(ver)}
+                            disabled={viewingHistoryId === ver.history_id || !ver.has_html}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 disabled:opacity-40"
+                            title={ver.has_html ? "Preview this version" : "No HTML preview available"}
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            {viewingHistoryId === ver.history_id ? "…" : "View"}
+                          </button>
+                          {ver.original_file_url ? (
+                            <a
+                              href={ver.original_file_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={ver.original_file_name || `task-sop-v${ver.version_no}.docx`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download
+                            </a>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await handleRestoreVersion(ver);
+                              setHistoryOpen(false);
+                            }}
+                            disabled={saving || restoringHistoryId === ver.history_id}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 disabled:opacity-40"
+                            title="Restore this version as a draft for approval"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {restoringHistoryId === ver.history_id ? "…" : "Restore"}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                        {(ver.added_at || ver.added_by_name) && (
+                          <span>
+                            Added {ver.added_at ? formatVersionDate(ver.added_at) : ""}
+                            {ver.added_by_name ? ` by ${ver.added_by_name}` : ""}
+                          </span>
+                        )}
+                        {ver.approved_at && (
+                          <span>
+                            Approved {formatVersionDate(ver.approved_at)}
+                            {ver.approved_by_name ? ` by ${ver.approved_by_name}` : ""}
+                          </span>
+                        )}
+                        {ver.archived_at && (
+                          <span>Archived {formatVersionDate(ver.archived_at)}</span>
+                        )}
+                      </div>
+                      {ver.change_note && (
+                        <p className="text-xs text-slate-600 italic">“{ver.change_note}”</p>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="flex justify-end px-5 py-3 border-t border-slate-200 bg-slate-50/80">
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
