@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { BookOpen, FileText, Maximize2 } from "lucide-react";
+import { BookOpen, Calendar, FileText, Maximize2, MessageSquareText, Trash2, X } from "lucide-react";
 import { toast } from "react-hot-toast";
 import api from "../../services/api";
 
@@ -778,33 +778,104 @@ export function openSopFullView(sop, { draft = false, label: labelOverride, org 
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-export function SopNoticeModal({ notice, onAck }) {
-  if (!notice?.show || !notice.items?.length) return null;
-  const item = notice.items[0];
+export function FeedbackHistoryModal({ open, onClose, feedback = [], onDelete, deletingId }) {
+  if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-[80] bg-slate-900/40 flex items-center justify-center p-4"
-      onClick={onAck}
+      className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      onClick={onClose}
     >
       <div
-        className="bg-white rounded-xl shadow-xl max-w-md w-full p-5 text-left"
+        className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <p className="text-base font-bold text-slate-800">
-          {item.kind === "new" ? "New SOP" : "SOP updated"}
-        </p>
-        <p className="text-sm text-slate-700 mt-2">
-          {item.kind === "new"
-            ? `New SOP is added${item.date ? ` on ${item.date}` : ""}. Please read it carefully.`
-            : `SOP is updated${item.date ? ` on ${item.date}` : ""}. Please read it carefully.`}
-        </p>
-        <div className="flex justify-end mt-5">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-amber-50/70">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-200 flex items-center justify-center shrink-0">
+              <MessageSquareText className="w-4 h-4 text-amber-700" />
+            </div>
+            <div className="min-w-0 text-left">
+              <h4 className="text-sm font-bold text-slate-800 truncate">Updates &amp; Feedback</h4>
+              <p className="text-[11px] text-slate-500">
+                {feedback.length} update{feedback.length === 1 ? "" : "s"} · Newest first
+              </p>
+            </div>
+          </div>
           <button
             type="button"
-            onClick={onAck}
-            className="px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
+            aria-label="Close updates and feedback"
           >
-            OK
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto flex-1 space-y-3">
+          {feedback.length === 0 ? (
+            <p className="text-xs text-slate-500 py-8 text-center">
+              No updates or client feedback added for this task yet.
+            </p>
+          ) : (
+            feedback.map((item, idx) => (
+              <div
+                key={item.feedback_id}
+                className={`rounded-xl border px-4 py-3 text-left space-y-1.5 ${
+                  idx === 0
+                    ? "border-amber-300 bg-amber-50/80"
+                    : "border-slate-200 bg-slate-50/80"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
+                        idx === 0
+                          ? "bg-amber-600 text-white"
+                          : "bg-slate-200 text-slate-800"
+                      }`}
+                    >
+                      <Calendar className="w-3 h-3" />
+                      {item.feedback_date_label || item.feedback_date}
+                    </span>
+                    {idx === 0 && (
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
+                        Latest
+                      </span>
+                    )}
+                    {item.created_by_name && (
+                      <span className="text-[11px] text-slate-500">
+                        Added by {item.created_by_name}
+                      </span>
+                    )}
+                  </div>
+                  {onDelete && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(item)}
+                      disabled={deletingId === item.feedback_id}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingId === item.feedback_id ? "…" : "Delete"}
+                    </button>
+                  )}
+                </div>
+                <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                  {item.feedback_text}
+                </p>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="flex justify-end px-5 py-3 border-t border-slate-200 bg-slate-50/80">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+          >
+            Close
           </button>
         </div>
       </div>
@@ -812,13 +883,96 @@ export function SopNoticeModal({ notice, onAck }) {
   );
 }
 
+export function SopNoticeModal({ notice, onAck, feedback = [] }) {
+  const [showAllFeedback, setShowAllFeedback] = useState(false);
+  if (!notice?.show || (!notice.items?.length && !notice.latest_feedback)) return null;
+  const item = notice.items?.[0] || null;
+  const fb = notice.latest_feedback || null;
+  const allFeedback = feedback.length > 0 ? feedback : fb ? [fb] : [];
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-[80] bg-slate-900/40 flex items-center justify-center p-4"
+        onClick={onAck}
+      >
+        <div
+          className="bg-white rounded-xl shadow-xl max-w-lg w-full p-5 text-left"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <p className="text-base font-bold text-slate-800">
+            {item
+              ? item.kind === "new"
+                ? "New SOP"
+                : "SOP updated"
+              : "Important Update & Feedback"}
+          </p>
+          {item && (
+            <p className="text-sm text-slate-700 mt-2">
+              {item.kind === "new"
+                ? `New SOP is added${item.date ? ` on ${item.date}` : ""}. Please read it carefully.`
+                : `SOP is updated${item.date ? ` on ${item.date}` : ""}. Please read it carefully.`}
+            </p>
+          )}
+          {fb && (
+            <div className="mt-3 rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[11px] font-bold">
+                  <Calendar className="w-3 h-3" />
+                  Feedback · {fb.feedback_date_label || fb.feedback_date}
+                </span>
+                <span className="text-xs font-semibold text-amber-900">
+                  Client Feedback / Update
+                </span>
+              </div>
+              <p className="text-sm text-slate-800 whitespace-pre-wrap break-words max-h-44 overflow-y-auto leading-relaxed">
+                {fb.feedback_text}
+              </p>
+              <p className="text-xs font-bold text-amber-900 pt-1">
+                Please read the Updates &amp; Feedback section carefully.
+              </p>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2 mt-5">
+            {allFeedback.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllFeedback(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+              >
+                <MessageSquareText className="w-3.5 h-3.5" />
+                View all feedback ({allFeedback.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onAck}
+              className="px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      </div>
+      <FeedbackHistoryModal
+        open={showAllFeedback}
+        onClose={() => setShowAllFeedback(false)}
+        feedback={allFeedback}
+      />
+    </>
+  );
+}
+
 export default function TaskSopViewer({ taskId, userId, className = "" }) {
   const [sop, setSop] = useState(null);
+  const [feedback, setFeedback] = useState([]);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!taskId || !userId) {
       setSop(null);
+      setFeedback([]);
       return undefined;
     }
     let cancelled = false;
@@ -826,10 +980,16 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
     api
       .post("/task_sop/get", { logged_in_user_id: userId, task_id: taskId })
       .then((res) => {
-        if (!cancelled) setSop(res.data?.data?.sop || null);
+        if (!cancelled) {
+          setSop(res.data?.data?.sop || null);
+          setFeedback(res.data?.data?.feedback || []);
+        }
       })
       .catch(() => {
-        if (!cancelled) setSop(null);
+        if (!cancelled) {
+          setSop(null);
+          setFeedback([]);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -852,6 +1012,17 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
             </p>
           )}
         </div>
+        {feedback.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setFeedbackModalOpen(true)}
+            className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            title="Open all date-wise updates & feedback"
+          >
+            <MessageSquareText className="w-3.5 h-3.5" />
+            Feedback ({feedback.length})
+          </button>
+        )}
         {sop?.html_body && (
           <button
             type="button"
@@ -872,7 +1043,41 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
             <p className="text-sm">Select a task to read its SOP here.</p>
           </div>
         )}
-        {!loading && taskId && !sop && (
+        {!loading && taskId && feedback.length > 0 && (
+          <div
+            onClick={() => setFeedbackModalOpen(true)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") setFeedbackModalOpen(true);
+            }}
+            className="mx-auto max-w-[40rem] rounded-2xl border-2 border-amber-300 bg-amber-50/90 px-4 py-3.5 text-left cursor-pointer hover:border-amber-400 hover:bg-amber-50 transition-colors shadow-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div className="flex items-center gap-2">
+                <MessageSquareText className="w-4 h-4 text-amber-700 shrink-0" />
+                <span className="text-xs font-bold uppercase tracking-wide text-amber-900">
+                  Updates &amp; Feedback ({feedback.length})
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[11px] font-bold">
+                  <Calendar className="w-3 h-3" />
+                  {feedback[0].feedback_date_label || feedback[0].feedback_date}
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-900 underline">
+                <Maximize2 className="w-3 h-3" />
+                View all
+              </span>
+            </div>
+            <p className="text-sm text-slate-800 whitespace-pre-wrap break-words line-clamp-4 leading-relaxed">
+              {feedback[0].feedback_text}
+            </p>
+            <p className="text-[11px] font-semibold text-amber-800 mt-1.5">
+              Please read the Updates &amp; Feedback section carefully. Click to view all date-wise updates.
+            </p>
+          </div>
+        )}
+        {!loading && taskId && !sop && feedback.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center px-6 text-slate-500">
             <FileText className="w-8 h-8 mb-2 text-slate-300" />
             <p className="text-sm">No SOP for this task yet.</p>
@@ -920,13 +1125,18 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
             />
           </div>
         )}
-        {!loading && sop && !sop.has_approved && !sop.has_draft && (
+        {!loading && sop && !sop.has_approved && !sop.has_draft && feedback.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center px-6 text-slate-500">
             <FileText className="w-8 h-8 mb-2 text-slate-300" />
             <p className="text-sm">No SOP for this task yet.</p>
           </div>
         )}
       </div>
+      <FeedbackHistoryModal
+        open={feedbackModalOpen}
+        onClose={() => setFeedbackModalOpen(false)}
+        feedback={feedback}
+      />
     </div>
   );
 }

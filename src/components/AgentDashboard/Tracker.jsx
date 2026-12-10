@@ -188,6 +188,7 @@ const Tracker = ({ embedded = false }) => {
   const [sessionTrackersLoading, setSessionTrackersLoading] = useState(false);
   const [showSessionTrackersModal, setShowSessionTrackersModal] = useState(false);
   const [sopNotice, setSopNotice] = useState(null);
+  const [sopFeedback, setSopFeedback] = useState([]);
   const sopNoticeForRef = useRef("");
   const [reworkLock, setReworkLock] = useState(null);
   const isClockedIn = Boolean(clockSession?.clock_in_at && !clockSession?.clock_out_at);
@@ -431,6 +432,8 @@ const Tracker = ({ embedded = false }) => {
         task_id: Number(taskId),
       });
       const notice = res.data?.data?.notice;
+      const fbList = res.data?.data?.feedback || [];
+      setSopFeedback(fbList);
       sopNoticeForRef.current = key;
       if (notice?.show) {
         setSopNotice(notice);
@@ -2933,6 +2936,7 @@ const Tracker = ({ embedded = false }) => {
 
         <SopNoticeModal
           notice={sopNotice}
+          feedback={sopFeedback}
           onAck={handleAckSopNotice}
         />
 

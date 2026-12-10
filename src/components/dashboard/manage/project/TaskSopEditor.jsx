@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Download, Eye, FileText, History, RotateCcw, Trash2, Upload, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Download, Eye, FileText, History, MessageSquareText, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { toast } from "react-hot-toast";
 import api from "../../../../services/api";
 import { getFriendlyErrorMessage } from "../../../../utils/errorMessages";
-import { openSopFullView } from "../../../common/TaskSopViewer";
-import { formatISTDateTimeParts } from "../../../../utils/dateTimeIST";
+import { FeedbackHistoryModal, openSopFullView } from "../../../common/TaskSopViewer";
+import { formatISTDateTimeParts, todayISTISO } from "../../../../utils/dateTimeIST";
 
 /** Keep in sync with backend task_sop.MAX_SOP_FILE_MB */
 const MAX_SOP_FILE_MB = 25;
@@ -25,6 +25,12 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [viewingHistoryId, setViewingHistoryId] = useState(null);
   const [restoringHistoryId, setRestoringHistoryId] = useState(null);
+  const [feedback, setFeedback] = useState([]);
+  const [feedbackDate, setFeedbackDate] = useState(() => todayISTISO());
+  const [feedbackText, setFeedbackText] = useState("");
+  const [feedbackSaving, setFeedbackSaving] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [deletingFeedbackId, setDeletingFeedbackId] = useState(null);
   const inputRef = useRef(null);
 
   const loadHistory = async () => {
@@ -55,6 +61,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       });
       const data = res.data?.data || {};
       setSop(data.sop || null);
+      setFeedback(data.feedback || []);
       const manageable = Boolean(data.can_manage);
       setCanManage(manageable);
       setFile(null);
@@ -75,6 +82,56 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId, userId]);
+
+  const handleAddFeedback = async () => {
+    const text = (feedbackText || "").trim();
+    if (!text) {
+      toast.error("Please enter the feedback or update text");
+      return;
+    }
+    const chosenDate = feedbackDate || todayISTISO();
+    if (chosenDate > todayISTISO()) {
+      toast.error("Future dates are not allowed for updates and feedback");
+      return;
+    }
+    setFeedbackSaving(true);
+    try {
+      const res = await api.post("/task_sop/feedback/add", {
+        logged_in_user_id: userId,
+        task_id: taskId,
+        feedback_date: chosenDate,
+        feedback_text: text,
+      });
+      setFeedback(res.data?.data?.feedback || []);
+      setFeedbackText("");
+      toast.success("Feedback added");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Could not add feedback"));
+    } finally {
+      setFeedbackSaving(false);
+    }
+  };
+
+  const handleDeleteFeedback = async (item) => {
+    if (!item?.feedback_id) return;
+    const ok = window.confirm(
+      `Delete feedback from ${item.feedback_date_label || item.feedback_date}?`
+    );
+    if (!ok) return;
+    setDeletingFeedbackId(item.feedback_id);
+    try {
+      const res = await api.post("/task_sop/feedback/delete", {
+        logged_in_user_id: userId,
+        feedback_id: item.feedback_id,
+      });
+      setFeedback(res.data?.data?.feedback || []);
+      toast.success("Feedback removed");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Could not delete feedback"));
+    } finally {
+      setDeletingFeedbackId(null);
+    }
+  };
 
   const handleFile = (event) => {
     const next = event.target.files?.[0];
@@ -299,7 +356,54 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   if (!taskId) return null;
 
   return (
-    <div className="md:col-span-2 mt-1 border border-blue-100 rounded-lg p-3 bg-white">
+    <div className="md:col-span-2 mt-1 space-y-3">
+      {canManage && !loading && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2.5 text-left">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-bold text-amber-900 inline-flex items-center gap-1.5">
+              <MessageSquareText className="w-4 h-4 text-amber-700" />
+              Updates &amp; Feedback
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={feedbackDate}
+                max={todayISTISO()}
+                onChange={(e) => setFeedbackDate(e.target.value)}
+                className="text-xs border border-amber-300 bg-white rounded-md px-2 py-1 text-slate-700"
+              />
+              <button
+                type="button"
+                onClick={() => setFeedbackModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-lg hover:bg-amber-100 transition-colors"
+              >
+                <MessageSquareText className="w-3.5 h-3.5 text-amber-700" />
+                View all ({feedback.length})
+              </button>
+            </div>
+          </div>
+          <textarea
+            value={feedbackText}
+            onChange={(e) => setFeedbackText(e.target.value)}
+            rows={3}
+            className="w-full text-sm border border-amber-200 bg-white rounded-lg px-2.5 py-2"
+            placeholder="Paste client feedback or update as-is (shown to agents in Updates & Feedback and at clock-in)..."
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleAddFeedback}
+              disabled={feedbackSaving}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 disabled:opacity-50"
+            >
+              <MessageSquareText className="w-3.5 h-3.5" />
+              {feedbackSaving ? "Adding…" : "Add feedback"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="border border-blue-100 rounded-lg p-3 bg-white">
       <h4 className="text-sm font-bold text-slate-700 mb-2 text-left">Task SOP (Word only)</h4>
       <p className="text-xs text-slate-500 mb-2 text-left">
         Upload saves a <strong>draft</strong> to Cloudinary (<code>hrms/task_sop</code>) as
@@ -711,6 +815,14 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
           </div>
         </div>
       )}
+      <FeedbackHistoryModal
+        open={feedbackModalOpen}
+        onClose={() => setFeedbackModalOpen(false)}
+        feedback={feedback}
+        onDelete={handleDeleteFeedback}
+        deletingId={deletingFeedbackId}
+      />
+      </div>
     </div>
   );
 }
