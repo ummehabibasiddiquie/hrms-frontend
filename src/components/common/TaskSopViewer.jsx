@@ -778,8 +778,17 @@ export function openSopFullView(sop, { draft = false, label: labelOverride, org 
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-export function FeedbackHistoryModal({ open, onClose, feedback = [], onDelete, deletingId }) {
+export function FeedbackHistoryModal({
+  open,
+  onClose,
+  feedback = [],
+  projectName = "",
+  taskName = "",
+  onDelete,
+  deletingId,
+}) {
   if (!open) return null;
+  const contextLabel = [projectName, taskName].filter(Boolean).join(" · ");
   return (
     <div
       className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
@@ -796,6 +805,11 @@ export function FeedbackHistoryModal({ open, onClose, feedback = [], onDelete, d
             </div>
             <div className="min-w-0 text-left">
               <h4 className="text-sm font-bold text-slate-800 truncate">Updates &amp; Feedback</h4>
+              {contextLabel && (
+                <p className="text-xs font-semibold text-amber-900 truncate" title={contextLabel}>
+                  {contextLabel}
+                </p>
+              )}
               <p className="text-[11px] text-slate-500">
                 {feedback.length} update{feedback.length === 1 ? "" : "s"} · Newest first
               </p>
@@ -883,7 +897,7 @@ export function FeedbackHistoryModal({ open, onClose, feedback = [], onDelete, d
   );
 }
 
-export function SopNoticeModal({ notice, onAck, feedback = [] }) {
+export function SopNoticeModal({ notice, onAck, feedback = [], taskInfo = null }) {
   const [showAllFeedback, setShowAllFeedback] = useState(false);
   if (!notice?.show || (!notice.items?.length && !notice.latest_feedback)) return null;
   const item = notice.items?.[0] || null;
@@ -958,6 +972,8 @@ export function SopNoticeModal({ notice, onAck, feedback = [] }) {
         open={showAllFeedback}
         onClose={() => setShowAllFeedback(false)}
         feedback={allFeedback}
+        projectName={taskInfo?.project_name}
+        taskName={taskInfo?.task_name}
       />
     </>
   );
@@ -966,6 +982,7 @@ export function SopNoticeModal({ notice, onAck, feedback = [] }) {
 export default function TaskSopViewer({ taskId, userId, className = "" }) {
   const [sop, setSop] = useState(null);
   const [feedback, setFeedback] = useState([]);
+  const [taskInfo, setTaskInfo] = useState(null);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -973,6 +990,7 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
     if (!taskId || !userId) {
       setSop(null);
       setFeedback([]);
+      setTaskInfo(null);
       return undefined;
     }
     let cancelled = false;
@@ -983,12 +1001,14 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
         if (!cancelled) {
           setSop(res.data?.data?.sop || null);
           setFeedback(res.data?.data?.feedback || []);
+          setTaskInfo(res.data?.data?.task_info || null);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setSop(null);
           setFeedback([]);
+          setTaskInfo(null);
         }
       })
       .finally(() => {
@@ -1065,7 +1085,9 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
                 <div
                   key={item.feedback_id}
                   className={`rounded-lg border px-2.5 py-1.5 ${
-                    idx === 0 ? "border-amber-400 bg-white" : "border-amber-200 bg-amber-50/60"
+                    idx === 0
+                      ? "border-amber-400 border-l-4 border-l-amber-500 bg-amber-100/80"
+                      : "border-amber-200 bg-amber-50/60"
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
@@ -1148,6 +1170,8 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
         open={feedbackModalOpen}
         onClose={() => setFeedbackModalOpen(false)}
         feedback={feedback}
+        projectName={taskInfo?.project_name}
+        taskName={taskInfo?.task_name}
       />
     </div>
   );

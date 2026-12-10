@@ -26,6 +26,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   const [viewingHistoryId, setViewingHistoryId] = useState(null);
   const [restoringHistoryId, setRestoringHistoryId] = useState(null);
   const [feedback, setFeedback] = useState([]);
+  const [taskInfo, setTaskInfo] = useState(null);
   const [feedbackDate, setFeedbackDate] = useState(() => todayISTISO());
   const [feedbackText, setFeedbackText] = useState("");
   const [feedbackSaving, setFeedbackSaving] = useState(false);
@@ -62,6 +63,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       const data = res.data?.data || {};
       setSop(data.sop || null);
       setFeedback(data.feedback || []);
+      setTaskInfo(data.task_info || null);
       const manageable = Boolean(data.can_manage);
       setCanManage(manageable);
       setFile(null);
@@ -819,6 +821,8 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         open={feedbackModalOpen}
         onClose={() => setFeedbackModalOpen(false)}
         feedback={feedback}
+        projectName={taskInfo?.project_name}
+        taskName={taskInfo?.task_name}
         onDelete={handleDeleteFeedback}
         deletingId={deletingFeedbackId}
       />
