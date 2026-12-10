@@ -1044,49 +1044,44 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
           </div>
         )}
         {!loading && taskId && feedback.length > 0 && (
-          <div className="mx-auto max-w-[40rem] rounded-2xl border-2 border-amber-300 bg-amber-50/90 text-left shadow-sm overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-amber-200 bg-amber-100/60">
-              <div className="flex items-center gap-2 min-w-0">
-                <MessageSquareText className="w-4 h-4 text-amber-700 shrink-0" />
-                <span className="text-xs font-bold uppercase tracking-wide text-amber-900">
-                  Updates &amp; Feedback ({feedback.length})
-                </span>
-              </div>
+          <div className="mx-auto max-w-[40rem] rounded-xl border border-amber-300 bg-amber-50/90 text-left shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-amber-100/60">
+              <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] font-bold uppercase tracking-wide text-amber-900">
+                <MessageSquareText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                Updates &amp; Feedback ({feedback.length})
+              </span>
               <button
                 type="button"
                 onClick={() => setFeedbackModalOpen(true)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-amber-900 underline hover:text-amber-700"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-900 underline hover:text-amber-700"
               >
                 <Maximize2 className="w-3 h-3" />
                 Full view
               </button>
             </div>
-            <p className="px-4 pt-2 text-[11px] font-semibold text-amber-800">
-              Please read the Updates &amp; Feedback carefully. Newest first.
-            </p>
-            {/* Independent scroller: long update lists scroll here, not the SOP below */}
-            <div className="max-h-60 overflow-y-auto px-4 py-2.5 space-y-2.5">
+            {/* Independent, balanced scroller so both feedback and the SOP below stay readable */}
+            <div className="max-h-40 overflow-y-auto px-3 py-2 space-y-2">
               {feedback.map((item, idx) => (
                 <div
                   key={item.feedback_id}
-                  className={`rounded-lg border px-3 py-2 space-y-1 ${
+                  className={`rounded-lg border px-2.5 py-1.5 ${
                     idx === 0 ? "border-amber-400 bg-white" : "border-amber-200 bg-amber-50/60"
                   }`}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
                         idx === 0 ? "bg-amber-600 text-white" : "bg-amber-200 text-amber-900"
                       }`}
                     >
-                      <Calendar className="w-3 h-3" />
+                      <Calendar className="w-2.5 h-2.5" />
                       {item.feedback_date_label || item.feedback_date}
                     </span>
                     {idx === 0 && (
                       <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Latest</span>
                     )}
                   </div>
-                  <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                  <p className="text-[13px] text-slate-800 whitespace-pre-wrap break-words leading-snug mt-1">
                     {item.feedback_text}
                   </p>
                 </div>
