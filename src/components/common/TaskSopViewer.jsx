@@ -1044,37 +1044,54 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
           </div>
         )}
         {!loading && taskId && feedback.length > 0 && (
-          <div
-            onClick={() => setFeedbackModalOpen(true)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") setFeedbackModalOpen(true);
-            }}
-            className="mx-auto max-w-[40rem] rounded-2xl border-2 border-amber-300 bg-amber-50/90 px-4 py-3.5 text-left cursor-pointer hover:border-amber-400 hover:bg-amber-50 transition-colors shadow-sm"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <div className="flex items-center gap-2">
+          <div className="mx-auto max-w-[40rem] rounded-2xl border-2 border-amber-300 bg-amber-50/90 text-left shadow-sm overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-amber-200 bg-amber-100/60">
+              <div className="flex items-center gap-2 min-w-0">
                 <MessageSquareText className="w-4 h-4 text-amber-700 shrink-0" />
                 <span className="text-xs font-bold uppercase tracking-wide text-amber-900">
                   Updates &amp; Feedback ({feedback.length})
                 </span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[11px] font-bold">
-                  <Calendar className="w-3 h-3" />
-                  {feedback[0].feedback_date_label || feedback[0].feedback_date}
-                </span>
               </div>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-900 underline">
+              <button
+                type="button"
+                onClick={() => setFeedbackModalOpen(true)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-amber-900 underline hover:text-amber-700"
+              >
                 <Maximize2 className="w-3 h-3" />
-                View all
-              </span>
+                Full view
+              </button>
             </div>
-            <p className="text-sm text-slate-800 whitespace-pre-wrap break-words line-clamp-4 leading-relaxed">
-              {feedback[0].feedback_text}
+            <p className="px-4 pt-2 text-[11px] font-semibold text-amber-800">
+              Please read the Updates &amp; Feedback carefully. Newest first.
             </p>
-            <p className="text-[11px] font-semibold text-amber-800 mt-1.5">
-              Please read the Updates &amp; Feedback section carefully. Click to view all date-wise updates.
-            </p>
+            {/* Independent scroller: long update lists scroll here, not the SOP below */}
+            <div className="max-h-60 overflow-y-auto px-4 py-2.5 space-y-2.5">
+              {feedback.map((item, idx) => (
+                <div
+                  key={item.feedback_id}
+                  className={`rounded-lg border px-3 py-2 space-y-1 ${
+                    idx === 0 ? "border-amber-400 bg-white" : "border-amber-200 bg-amber-50/60"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
+                        idx === 0 ? "bg-amber-600 text-white" : "bg-amber-200 text-amber-900"
+                      }`}
+                    >
+                      <Calendar className="w-3 h-3" />
+                      {item.feedback_date_label || item.feedback_date}
+                    </span>
+                    {idx === 0 && (
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Latest</span>
+                    )}
+                  </div>
+                  <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                    {item.feedback_text}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
         )}
         {!loading && taskId && !sop && feedback.length === 0 && (
