@@ -106,6 +106,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       });
       setFeedback(res.data?.data?.feedback || []);
       setFeedbackText("");
+      setFeedbackDate(todayISTISO());
       toast.success("Feedback added");
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Could not add feedback"));
