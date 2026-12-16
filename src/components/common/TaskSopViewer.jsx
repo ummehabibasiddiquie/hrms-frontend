@@ -5,10 +5,14 @@ import api from "../../services/api";
 
 export const SOP_CSS = `
 .task-sop-html {
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: Calibri, Carlito, "Segoe UI", sans-serif;
   color: #1e293b;
   font-size: 15px;
   line-height: 1.65;
+}
+.task-sop-html,
+.task-sop-html *:not(img) {
+  font-family: Calibri, Carlito, "Segoe UI", sans-serif !important;
 }
 .task-sop-html > *:first-child { margin-top: 0; }
 .task-sop-html h1 {
@@ -194,9 +198,37 @@ function escapeHtml(value) {
 }
 
 /** Wrap bare tables so wide Word tables scroll and keep borders (old drafts too). */
+function stripNonCalibriFonts(html) {
+  try {
+    const doc = new DOMParser().parseFromString(`<div id="sop-font-root">${html}</div>`, "text/html");
+    const root = doc.getElementById("sop-font-root");
+    if (!root) return html;
+    root.querySelectorAll("font").forEach((font) => {
+      const span = doc.createElement("span");
+      span.innerHTML = font.innerHTML;
+      font.replaceWith(span);
+    });
+    root.querySelectorAll("[style], [face]").forEach((node) => {
+      if (node.hasAttribute("face")) node.removeAttribute("face");
+      const style = node.getAttribute("style") || "";
+      if (!style) return;
+      const kept = style
+        .split(";")
+        .map((part) => part.trim())
+        .filter((part) => part && !/^font-family\s*:/i.test(part) && !/^font\s*:/i.test(part));
+      if (kept.length) node.setAttribute("style", kept.join("; "));
+      else node.removeAttribute("style");
+    });
+    return root.innerHTML;
+  } catch {
+    return html;
+  }
+}
+
 export function prepareSopHtml(html) {
   if (!html) return "";
-  return String(html).replace(/<table\b[\s\S]*?<\/table>/gi, (table) => {
+  const cleaned = stripNonCalibriFonts(String(html));
+  return cleaned.replace(/<table\b[\s\S]*?<\/table>/gi, (table) => {
     if (/sop-table-wrap/i.test(table)) return table;
     return `<div class="sop-table-wrap">${table}</div>`;
   });
@@ -715,7 +747,7 @@ export function openSopFullView(sop, { draft = false, label: labelOverride, org 
       z-index: 50;
     }
     header p { margin: 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: ${draft ? "#b45309" : "#2563eb"}; font-weight: 700; }
-    header h1 { margin: 4px 0 0; font-size: 20px; font-family: "Segoe UI", system-ui, sans-serif; font-weight: 700; color: #0f172a; }
+    header h1 { margin: 4px 0 0; font-size: 20px; font-family: Calibri, Carlito, "Segoe UI", sans-serif; font-weight: 700; color: #0f172a; }
     .wrap { max-width: min(1100px, 96vw); margin: 24px auto; background: ${wrapBg}; padding: 28px 32px; border: 1px solid ${wrapBorder}; border-radius: 16px; box-shadow: 0 10px 30px rgba(15,23,42,.06); overflow: visible; }
     ${SOP_CSS}
     ${org ? ORG_SOP_CSS : ""}
@@ -842,9 +874,9 @@ export function FeedbackHistoryModal({
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                     <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold shrink-0 ${
                         idx === 0
                           ? "bg-amber-600 text-white"
                           : "bg-slate-200 text-slate-800"
@@ -854,10 +886,15 @@ export function FeedbackHistoryModal({
                       {item.feedback_date_label || item.feedback_date}
                     </span>
                     {idx === 0 && (
-                      <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded shrink-0">
                         Latest
                       </span>
                     )}
+                    {item.feedback_heading ? (
+                      <span className="text-sm font-bold text-slate-900 break-words min-w-0">
+                        {item.feedback_heading}
+                      </span>
+                    ) : null}
                     {item.created_by_name && (
                       <span className="text-[11px] text-slate-500">
                         Added by {item.created_by_name}
@@ -931,14 +968,20 @@ export function SopNoticeModal({ notice, onAck, feedback = [], taskInfo = null }
           )}
           {fb && (
             <div className="mt-3 rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[11px] font-bold">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[11px] font-bold shrink-0">
                   <Calendar className="w-3 h-3" />
                   Feedback · {fb.feedback_date_label || fb.feedback_date}
                 </span>
-                <span className="text-xs font-semibold text-amber-900">
-                  Client Feedback / Update
-                </span>
+                {fb.feedback_heading ? (
+                  <span className="text-sm font-bold text-slate-900 break-words min-w-0">
+                    {fb.feedback_heading}
+                  </span>
+                ) : (
+                  <span className="text-xs font-semibold text-amber-900">
+                    Client Feedback / Update
+                  </span>
+                )}
               </div>
               <p className="text-sm text-slate-800 whitespace-pre-wrap break-words max-h-44 overflow-y-auto leading-relaxed">
                 {fb.feedback_text}
@@ -1091,9 +1134,9 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
                       : "border-amber-200 bg-amber-50/60"
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
                         idx === 0 ? "bg-amber-600 text-white" : "bg-amber-200 text-amber-900"
                       }`}
                     >
@@ -1101,8 +1144,13 @@ export default function TaskSopViewer({ taskId, userId, className = "" }) {
                       {item.feedback_date_label || item.feedback_date}
                     </span>
                     {idx === 0 && (
-                      <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Latest</span>
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-amber-800 shrink-0">Latest</span>
                     )}
+                    {item.feedback_heading ? (
+                      <span className="text-[13px] font-bold text-slate-900 break-words min-w-0">
+                        {item.feedback_heading}
+                      </span>
+                    ) : null}
                   </div>
                   <p className="text-[13px] text-slate-800 whitespace-pre-wrap break-words leading-snug mt-1">
                     {item.feedback_text}

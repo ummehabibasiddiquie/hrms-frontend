@@ -66,6 +66,51 @@ export default function SopLibrary() {
     return () => window.cancelAnimationFrame(id);
   }, [activeTopic?.html_body, activeTopicId]);
 
+  const downloadTopicPdf = async (topic) => {
+    if (!topic?.sop_topic_id) return;
+    try {
+      const res = await api.post(
+        "/sop/export_pdf",
+        {
+          logged_in_user_id: userId,
+          sop_topic_id: topic.sop_topic_id,
+        },
+        { responseType: "blob" }
+      );
+      const disposition = res.headers?.["content-disposition"] || "";
+      const match = /filename\*?=(?:UTF-8''|")?([^\";]+)/i.exec(disposition);
+      const fallback = String(topic.file_name || topic.title || "ORG_SOP")
+        .replace(/\.(docx|doc|pdf)$/i, "");
+      const name = match
+        ? decodeURIComponent(match[1].replace(/"/g, "").trim())
+        : `${fallback}.pdf`;
+      const blob = new Blob([res.data], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      let message = "Could not download PDF file";
+      try {
+        const data = error?.response?.data;
+        if (data instanceof Blob) {
+          const text = await data.text();
+          const parsed = JSON.parse(text);
+          message = parsed?.message || message;
+        } else if (typeof data?.message === "string") {
+          message = data.message;
+        }
+      } catch {
+        /* keep default */
+      }
+      toast.error(getFriendlyErrorMessage(error, message));
+    }
+  };
+
   const saveTopic = async (event) => {
     event.preventDefault();
     if (topicForm.file && Number(topicForm.file.size || 0) > MAX_SOP_FILE_BYTES) {
@@ -208,17 +253,15 @@ export default function SopLibrary() {
                       Full view
                     </button>
                   )}
-                  {activeTopic.file_url && (
-                    <a
-                      href={activeTopic.file_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      download={activeTopic.file_name || "sop.docx"}
+                  {(activeTopic.html_body || activeTopic.file_url) && (
+                    <button
+                      type="button"
+                      onClick={() => downloadTopicPdf(activeTopic)}
                       className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Download
-                    </a>
+                    </button>
                   )}
                   {canManage && (
                     <>

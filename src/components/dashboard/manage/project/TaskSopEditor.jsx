@@ -24,6 +24,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   const [feedback, setFeedback] = useState([]);
   const [taskInfo, setTaskInfo] = useState(null);
   const [feedbackDate, setFeedbackDate] = useState(() => todayISTISO());
+  const [feedbackHeading, setFeedbackHeading] = useState("");
   const [feedbackText, setFeedbackText] = useState("");
   const [feedbackSaving, setFeedbackSaving] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
@@ -90,7 +91,12 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   }, [taskId, userId]);
 
   const handleAddFeedback = async () => {
+    const heading = (feedbackHeading || "").trim();
     const text = (feedbackText || "").trim();
+    if (!heading) {
+      toast.error("Please enter a heading for this update or feedback");
+      return;
+    }
     if (!text) {
       toast.error("Please enter the feedback or update text");
       return;
@@ -106,9 +112,11 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         logged_in_user_id: userId,
         task_id: taskId,
         feedback_date: chosenDate,
+        feedback_heading: heading,
         feedback_text: text,
       });
       setFeedback(res.data?.data?.feedback || []);
+      setFeedbackHeading("");
       setFeedbackText("");
       setFeedbackDate(todayISTISO());
       toast.success("Feedback added");
@@ -150,10 +158,10 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
     setChangeNote(next?.draft_change_note || "");
   };
 
-  const downloadSopDocx = async ({ source = "live", historyId = null, fallbackName = "Task_SOP.docx" } = {}) => {
+  const downloadSopPdf = async ({ source = "live", historyId = null, fallbackName = "Task_SOP.pdf" } = {}) => {
     try {
       const res = await api.post(
-        "/task_sop/export_docx",
+        "/task_sop/export_pdf",
         {
           logged_in_user_id: userId,
           task_id: taskId,
@@ -168,19 +176,21 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         ? decodeURIComponent(match[1].replace(/"/g, "").trim())
         : fallbackName;
       const blob = new Blob([res.data], {
-        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        type: "application/pdf",
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = name.endsWith(".docx") ? name : `${name}.docx`;
+      a.download = name.toLowerCase().endsWith(".pdf")
+        ? name
+        : `${name.replace(/\.(docx|doc)$/i, "")}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
       // Axios blob errors may still be JSON in the blob
-      let message = "Could not download Word file";
+      let message = "Could not download PDF file";
       try {
         const data = err?.response?.data;
         if (data instanceof Blob) {
@@ -300,7 +310,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       });
       const full = res.data?.data?.version;
       if (!full?.html_body) {
-        toast.error("No HTML preview for this version. Download the Word file instead.");
+        toast.error("No HTML preview for this version. Download the PDF file instead.");
         return;
       }
       openSopFullView({
@@ -394,6 +404,15 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
               </button>
             </div>
           </div>
+          <input
+            type="text"
+            value={feedbackHeading}
+            onChange={(e) => setFeedbackHeading(e.target.value)}
+            maxLength={250}
+            className="w-full text-sm font-bold border border-amber-200 bg-white rounded-lg px-2.5 py-2"
+            placeholder="Heading (required, shown in bold)"
+            required
+          />
           <textarea
             value={feedbackText}
             onChange={(e) => setFeedbackText(e.target.value)}
@@ -451,7 +470,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                 type="button"
                 onClick={() => {
                   if (!sop.html_body) {
-                    toast.error("No HTML preview for this SOP yet. Download the Word file instead.");
+                    toast.error("No HTML preview for this SOP yet. Download the PDF file instead.");
                     return;
                   }
                   openSopFullView(sop);
@@ -465,9 +484,9 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                 <button
                   type="button"
                   onClick={() =>
-                    downloadSopDocx({
+                    downloadSopPdf({
                       source: "live",
-                      fallbackName: sop.original_file_name || "task-sop.docx",
+                      fallbackName: sop.original_file_name || "task-sop.pdf",
                     })
                   }
                   className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
@@ -505,9 +524,9 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                   <button
                     type="button"
                     onClick={() =>
-                      downloadSopDocx({
+                      downloadSopPdf({
                         source: "draft",
-                        fallbackName: sop.draft_file_name || "task-sop-draft.docx",
+                        fallbackName: sop.draft_file_name || "task-sop-draft.pdf",
                       })
                     }
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-md"
@@ -689,11 +708,11 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                             <button
                               type="button"
                               onClick={() =>
-                                downloadSopDocx({
+                                downloadSopPdf({
                                   source: "draft",
                                   fallbackName:
                                     visibleDraft.original_file_name ||
-                                    `task-sop-v${visibleDraft.version_no}-draft.docx`,
+                                    `task-sop-v${visibleDraft.version_no}-draft.pdf`,
                                 })
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-md hover:bg-amber-100"
@@ -732,7 +751,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                             type="button"
                             onClick={() => {
                               if (!sop?.html_body) {
-                                toast.error("No HTML preview for this SOP yet. Download the Word file instead.");
+                                toast.error("No HTML preview for this SOP yet. Download the PDF file instead.");
                                 return;
                               }
                               openSopFullView(sop);
@@ -747,11 +766,11 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                             <button
                               type="button"
                               onClick={() =>
-                                downloadSopDocx({
+                                downloadSopPdf({
                                   source: "live",
                                   fallbackName:
                                     currentVersion.original_file_name ||
-                                    `task-sop-v${currentVersion.version_no}.docx`,
+                                    `task-sop-v${currentVersion.version_no}.pdf`,
                                 })
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
@@ -808,12 +827,12 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                             <button
                               type="button"
                               onClick={() =>
-                                downloadSopDocx({
+                                downloadSopPdf({
                                   source: "history",
                                   historyId: ver.history_id,
                                   fallbackName:
                                     ver.original_file_name ||
-                                    `task-sop-v${ver.version_no}.docx`,
+                                    `task-sop-v${ver.version_no}.pdf`,
                                 })
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"

@@ -96,6 +96,33 @@ const TextStyle = Mark.create({
   },
 });
 
+function stripPastedFonts(html) {
+  try {
+    const doc = new DOMParser().parseFromString(`<div id="sop-paste-root">${html || ""}</div>`, "text/html");
+    const root = doc.getElementById("sop-paste-root");
+    if (!root) return html;
+    root.querySelectorAll("font").forEach((font) => {
+      const span = doc.createElement("span");
+      span.innerHTML = font.innerHTML;
+      font.replaceWith(span);
+    });
+    root.querySelectorAll("[style], [face]").forEach((node) => {
+      if (node.hasAttribute("face")) node.removeAttribute("face");
+      const style = node.getAttribute("style") || "";
+      if (!style) return;
+      const kept = style
+        .split(";")
+        .map((part) => part.trim())
+        .filter((part) => part && !/^font-family\s*:/i.test(part) && !/^font\s*:/i.test(part));
+      if (kept.length) node.setAttribute("style", kept.join("; "));
+      else node.removeAttribute("style");
+    });
+    return root.innerHTML;
+  } catch {
+    return html;
+  }
+}
+
 function ToolbarBtn({ active, disabled, onClick, title, children }) {
   return (
     <button
@@ -393,6 +420,7 @@ export default function SopRichEditor({
         class: "task-sop-html sop-editor-surface focus:outline-none px-10 py-8",
         style: `min-height:${minHeight}px`,
       },
+      transformPastedHTML: (html) => stripPastedFonts(html),
       handlePaste: (view, event) => {
         const items = Array.from(event.clipboardData?.items || []);
         const imageItem = items.find((item) => item.type?.startsWith("image/"));
@@ -493,7 +521,8 @@ export default function SopRichEditor({
       }`}
     >
       <style>{SOP_CSS}{`
-        .sop-editor-surface { min-height: ${minHeight}px; font-family: Calibri, "Segoe UI", Candara, sans-serif; }
+        .sop-editor-surface { min-height: ${minHeight}px; font-family: Calibri, Carlito, "Segoe UI", sans-serif; }
+        .sop-editor-surface, .sop-editor-surface *:not(img) { font-family: Calibri, Carlito, "Segoe UI", sans-serif !important; }
         .sop-editor-surface p { font-size: 15px; }
         .sop-editor-surface.ProseMirror p.is-editor-empty:first-child::before {
           color: #94a3b8;
