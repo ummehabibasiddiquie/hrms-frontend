@@ -99,7 +99,8 @@ export const SOP_CSS = `
   text-align: center;
 }
 .task-sop-html li > p { margin: 0.1rem 0; }
-.task-sop-html strong, .task-sop-html b { font-weight: 650; color: #0f172a; }
+.task-sop-html strong, .task-sop-html b { font-weight: 650; color: inherit; }
+.task-sop-html span[style] { line-height: inherit; }
 .task-sop-html a { color: #1d4ed8; text-underline-offset: 2px; }
 .task-sop-html hr { border: 0; border-top: 1px dashed #cbd5e1; margin: 1.2rem 0; }
 .task-sop-html blockquote,

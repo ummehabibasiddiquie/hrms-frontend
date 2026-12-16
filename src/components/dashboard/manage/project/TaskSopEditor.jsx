@@ -1,26 +1,22 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Download, Eye, FileText, History, MessageSquareText, RotateCcw, Trash2, Upload, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Download, Eye, FileText, History, MessageSquareText, RotateCcw, Trash2, X } from "lucide-react";
 import { toast } from "react-hot-toast";
 import api from "../../../../services/api";
 import { getFriendlyErrorMessage } from "../../../../utils/errorMessages";
 import { FeedbackHistoryModal, openSopFullView } from "../../../common/TaskSopViewer";
 import { formatISTDateTimeParts, todayISTISO } from "../../../../utils/dateTimeIST";
-
-/** Keep in sync with backend task_sop.MAX_SOP_FILE_MB */
-const MAX_SOP_FILE_MB = 25;
-const MAX_SOP_FILE_BYTES = MAX_SOP_FILE_MB * 1024 * 1024;
-const SOP_FILE_TOO_LARGE_MSG =
-  `SOP Word file is too large. Maximum allowed size is ${MAX_SOP_FILE_MB} MB. Compress or remove large screenshots and try again.`;
+import SopRichEditor, { sopHtmlHasContent } from "./SopRichEditor";
 
 export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) {
   const [sop, setSop] = useState(null);
   const [canManage, setCanManage] = useState(false);
-  const [file, setFile] = useState(null);
+  const [editorHtml, setEditorHtml] = useState("");
   const [changeNote, setChangeNote] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [history, setHistory] = useState([]);
   const [currentVersion, setCurrentVersion] = useState(null);
+  const [draftVersion, setDraftVersion] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [viewingHistoryId, setViewingHistoryId] = useState(null);
@@ -32,7 +28,6 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
   const [feedbackSaving, setFeedbackSaving] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [deletingFeedbackId, setDeletingFeedbackId] = useState(null);
-  const inputRef = useRef(null);
 
   const loadHistory = async () => {
     if (!taskId || !userId) return;
@@ -43,9 +38,11 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         task_id: taskId,
       });
       setCurrentVersion(res.data?.data?.current || null);
+      setDraftVersion(res.data?.data?.draft || null);
       setHistory(res.data?.data?.history || []);
     } catch {
       setCurrentVersion(null);
+      setDraftVersion(null);
       setHistory([]);
     } finally {
       setHistoryLoading(false);
@@ -61,17 +58,24 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         task_id: taskId,
       });
       const data = res.data?.data || {};
-      setSop(data.sop || null);
+      const nextSop = data.sop || null;
+      setSop(nextSop);
       setFeedback(data.feedback || []);
       setTaskInfo(data.task_info || null);
       const manageable = Boolean(data.can_manage);
       setCanManage(manageable);
-      setFile(null);
-      setChangeNote(data.sop?.draft_change_note || "");
+      const html =
+        (nextSop?.draft_html_body || "").trim() ||
+        (nextSop?.html_body || "").trim() ||
+        "";
+      setEditorHtml(html);
+      setChangeNote(nextSop?.draft_change_note || "");
       if (manageable) {
         loadHistory();
       } else {
         setHistory([]);
+        setCurrentVersion(null);
+        setDraftVersion(null);
       }
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Could not load task SOP"));
@@ -136,104 +140,87 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
     }
   };
 
-  const handleFile = (event) => {
-    const next = event.target.files?.[0];
-    event.target.value = "";
-    if (!next) return;
-    if (!String(next.name || "").toLowerCase().endsWith(".docx")) {
-      toast.error("Only a Word document (.docx) is allowed");
-      return;
-    }
-    if (Number(next.size || 0) > MAX_SOP_FILE_BYTES) {
-      toast.error(SOP_FILE_TOO_LARGE_MSG);
-      return;
-    }
-    setFile(next);
-  };
-
   const applySop = (next) => {
     setSop(next || null);
-    setFile(null);
+    const html =
+      (next?.draft_html_body || "").trim() ||
+      (next?.html_body || "").trim() ||
+      "";
+    setEditorHtml(html);
     setChangeNote(next?.draft_change_note || "");
   };
 
-  const uploadDocxToCloudinary = async (docxFile) => {
-    const signRes = await api.post("/task_sop/cloudinary_sign", {
-      logged_in_user_id: userId,
-      task_id: taskId,
-    });
-    const sign = signRes.data?.data || {};
-    if (!sign.upload_url || !sign.signature) {
-      throw new Error(signRes.data?.message || "Could not prepare Cloudinary upload");
+  const downloadSopDocx = async ({ source = "live", historyId = null, fallbackName = "Task_SOP.docx" } = {}) => {
+    try {
+      const res = await api.post(
+        "/task_sop/export_docx",
+        {
+          logged_in_user_id: userId,
+          task_id: taskId,
+          source,
+          history_id: historyId,
+        },
+        { responseType: "blob" }
+      );
+      const disposition = res.headers?.["content-disposition"] || "";
+      const match = /filename\*?=(?:UTF-8''|")?([^\";]+)/i.exec(disposition);
+      const name = match
+        ? decodeURIComponent(match[1].replace(/"/g, "").trim())
+        : fallbackName;
+      const blob = new Blob([res.data], {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name.endsWith(".docx") ? name : `${name}.docx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      // Axios blob errors may still be JSON in the blob
+      let message = "Could not download Word file";
+      try {
+        const data = err?.response?.data;
+        if (data instanceof Blob) {
+          const text = await data.text();
+          const parsed = JSON.parse(text);
+          message = parsed?.message || message;
+        } else if (typeof data?.message === "string") {
+          message = data.message;
+        }
+      } catch {
+        /* keep default */
+      }
+      toast.error(getFriendlyErrorMessage(err, message));
     }
-    const body = new FormData();
-    body.append("file", docxFile);
-    body.append("api_key", sign.api_key);
-    body.append("timestamp", String(sign.timestamp));
-    body.append("signature", sign.signature);
-    body.append("folder", sign.folder);
-    body.append("public_id", sign.public_id);
-    body.append("overwrite", "1");
-    const up = await fetch(sign.upload_url, { method: "POST", body });
-    const upJson = await up.json().catch(() => ({}));
-    if (!up.ok || !upJson.secure_url) {
-      throw new Error(upJson.error?.message || "Cloudinary upload failed");
-    }
-    return {
-      cloudinary_url: upJson.secure_url,
-      file_name: sign.file_name || docxFile.name,
-    };
   };
 
   const handleSaveDraft = async () => {
-    if (!file && !sop?.has_draft) {
-      toast.error("Upload a Word document (.docx) to save as draft");
+    if (!sopHtmlHasContent(editorHtml)) {
+      toast.error("Write the SOP in the editor before saving as draft");
       return;
     }
     if (!changeNote.trim()) {
       toast.error("Please enter what changed in this SOP version");
       return;
     }
-    if (file && Number(file.size || 0) > MAX_SOP_FILE_BYTES) {
-      toast.error(SOP_FILE_TOO_LARGE_MSG);
-      return;
-    }
     setSaving(true);
     try {
-      let payload = {
+      const res = await api.post("/task_sop/save", {
         logged_in_user_id: userId,
         task_id: taskId,
         change_note: changeNote,
-      };
-      if (file) {
-        // Direct to Cloudinary folder hrms/task_sop (same pattern as other HRMS files).
-        // Avoids Vercel 413 when the Word file is larger than ~4.5 MB.
-        const uploaded = await uploadDocxToCloudinary(file);
-        payload = { ...payload, ...uploaded };
-      }
-      const res = await api.post("/task_sop/save", payload);
+        html_body: editorHtml,
+      });
       applySop(res.data?.data?.sop);
+      loadHistory();
       toast.success("Saved as draft. Not live until another checker approves.");
       onSopChanged?.(res.data?.data?.sop);
       onDone?.();
     } catch (err) {
-      const status = Number(err?.response?.status || 0);
-      const apiMsg = err?.response?.data?.message || err?.message;
-      const raw = String(apiMsg || err?.response?.statusText || "").toLowerCase();
-      if (
-        status === 413 ||
-        raw.includes("too large") ||
-        raw.includes("content too large") ||
-        raw.includes("entity too large")
-      ) {
-        toast.error(
-          typeof apiMsg === "string" && apiMsg.trim() && !/^<!doctype|^<html/i.test(apiMsg)
-            ? apiMsg
-            : SOP_FILE_TOO_LARGE_MSG
-        );
-      } else {
-        toast.error(getFriendlyErrorMessage(err) || String(apiMsg || "Could not save draft"));
-      }
+      toast.error(getFriendlyErrorMessage(err) || "Could not save draft");
     } finally {
       setSaving(false);
     }
@@ -268,6 +255,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         task_id: taskId,
       });
       applySop(res.data?.data?.sop);
+      loadHistory();
       toast.success("Draft discarded");
       onSopChanged?.(res.data?.data?.sop);
       onDone?.();
@@ -339,6 +327,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
         history_id: ver.history_id,
       });
       applySop(res.data?.data?.sop);
+      loadHistory();
       toast.success(
         res.data?.message || `v${ver.version_no} restored as draft. Another checker must approve it.`
       );
@@ -355,6 +344,26 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
     const parts = formatISTDateTimeParts(value);
     return parts.time ? `${parts.date} · ${parts.time}` : parts.date;
   };
+
+  const draftFromSop =
+    sop?.has_draft
+      ? {
+          version_no:
+            (Number(currentVersion?.version_no) ||
+              Number(history[0]?.version_no) ||
+              0) + 1,
+          original_file_name: sop.draft_file_name,
+          original_file_url: sop.draft_file_url,
+          title: sop.title,
+          change_note: sop.draft_change_note,
+          added_at: sop.draft_updated_at,
+          has_html: Boolean((sop.draft_html_body || "").trim()),
+          is_draft: true,
+        }
+      : null;
+  const visibleDraft = draftVersion || draftFromSop;
+  const versionCount =
+    history.length + (currentVersion ? 1 : 0) + (visibleDraft ? 1 : 0);
 
   if (!taskId) return null;
 
@@ -407,29 +416,21 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
       )}
 
       <div className="border border-blue-100 rounded-lg p-3 bg-white">
-      <h4 className="text-sm font-bold text-slate-700 mb-2 text-left">Task SOP (Word only)</h4>
+      <h4 className="text-sm font-bold text-slate-700 mb-2 text-left">Task SOP</h4>
       <p className="text-xs text-slate-500 mb-2 text-left">
-        Upload saves a <strong>draft</strong> to Cloudinary (<code>hrms/task_sop</code>) as
-        <code>Task_ProjCode_SOP_date.docx</code>. Another checker must approve it (uploader cannot).
-        Word file max size: <strong>{MAX_SOP_FILE_MB} MB</strong>.
+        Write the SOP in the editor below and <strong>Save as draft</strong>. Another checker must
+        approve it before agents see it (you cannot approve your own draft). Paste screenshots with
+        Ctrl+V or use Insert image.
       </p>
       <div className="text-xs text-slate-600 mb-3 text-left rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 space-y-1">
-        <p className="font-semibold text-slate-700">Write the Word file like this:</p>
+        <p className="font-semibold text-slate-700">Writing tips:</p>
         <ul className="list-disc pl-4 space-y-0.5">
-          <li><strong>Title</strong> style for the SOP name</li>
-          <li><strong>Heading 1</strong> for sections (Before you start, Steps, Checks)</li>
+          <li><strong>Heading 1</strong> for the SOP title / main sections</li>
           <li><strong>Heading 2</strong> for each step name</li>
-          <li>Numbered list for the actions inside a step</li>
-          <li>Paste the screenshot <em>under</em> the step it belongs to</li>
-          <li>Start a line with <strong>Note:</strong>, <strong>Tip:</strong> or <strong>Warning:</strong> for callouts</li>
+          <li>Numbered list for actions inside a step</li>
+          <li>Paste screenshots under the step they belong to</li>
+          <li>Use Note / Tip / Warning buttons for callouts</li>
         </ul>
-        <a
-          href="/templates/Task_SOP_Template.docx"
-          download
-          className="inline-flex items-center gap-1 text-blue-700 font-semibold hover:underline mt-1"
-        >
-          Download SOP template
-        </a>
       </div>
       {loading ? (
         <p className="text-xs text-slate-500">Loading SOP…</p>
@@ -460,17 +461,20 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                 <Eye className="w-3.5 h-3.5" />
                 View
               </button>
-              {sop.original_file_url ? (
-                <a
-                  href={sop.original_file_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  download={sop.original_file_name || "task-sop.docx"}
+              {sop.html_body || sop.original_file_url ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadSopDocx({
+                      source: "live",
+                      fallbackName: sop.original_file_name || "task-sop.docx",
+                    })
+                  }
                   className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Download
-                </a>
+                </button>
               ) : null}
             </div>
           )}
@@ -497,17 +501,20 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                   <Eye className="w-3.5 h-3.5" />
                   View draft
                 </button>
-                {sop.draft_file_url ? (
-                  <a
-                    href={sop.draft_file_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    download={sop.draft_file_name || "task-sop-draft.docx"}
+                {sop.draft_html_body || sop.draft_file_url ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadSopDocx({
+                        source: "draft",
+                        fallbackName: sop.draft_file_name || "task-sop-draft.docx",
+                      })
+                    }
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-md"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Download
-                  </a>
+                  </button>
                 ) : null}
               </div>
               {canManage && (
@@ -540,49 +547,32 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1 text-left">Word document (.docx)</label>
-            {file && (
-              <div className="flex items-center gap-2 text-xs text-blue-700 mb-1">
-                <span className="truncate">{file.name}</span>
-                <button type="button" onClick={() => setFile(null)} disabled={saving}>
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-            {canManage && (
-              <>
-                <input
-                  ref={inputRef}
-                  type="file"
-                  accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  className="hidden"
-                  onChange={handleFile}
-                />
-                <button
-                  type="button"
-                  onClick={() => inputRef.current?.click()}
-                  disabled={saving}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm hover:bg-slate-50"
-                >
-                  <Upload className="w-4 h-4" />
-                  {sop?.has_draft || sop?.has_approved ? "Upload new draft .docx" : "Upload .docx"}
-                </button>
-                <label className="block text-xs font-semibold text-slate-500 mt-2 mb-1 text-left">
-                  What changed <span className="text-red-500">*</span>
-                </label>
-                <textarea
-                  value={changeNote}
-                  onChange={(e) => setChangeNote(e.target.value)}
-                  rows={2}
-                  maxLength={500}
-                  required
-                  className="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5"
-                  placeholder="Required: describe what changed in this version (e.g. Initial SOP, updated step 4)..."
-                />
-              </>
-            )}
-          </div>
+          {canManage && (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-500 text-left">
+                SOP content <span className="text-red-500">*</span>
+              </label>
+              <SopRichEditor
+                value={editorHtml}
+                onChange={setEditorHtml}
+                userId={userId}
+                taskId={taskId}
+                disabled={saving}
+              />
+              <label className="block text-xs font-semibold text-slate-500 mt-2 mb-1 text-left">
+                What changed <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                value={changeNote}
+                onChange={(e) => setChangeNote(e.target.value)}
+                rows={2}
+                maxLength={500}
+                required
+                className="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5"
+                placeholder="Required: describe what changed in this version (e.g. Initial SOP, updated step 4)..."
+              />
+            </div>
+          )}
           {canManage && (
             <div className="flex justify-end gap-2">
               {sop?.has_approved && (
@@ -619,7 +609,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:border-blue-300 hover:text-blue-700 transition-colors"
               >
                 <History className="w-3.5 h-3.5 text-slate-500" />
-                Version history ({historyLoading ? "…" : history.length + (currentVersion ? 1 : 0)})
+                Version history ({historyLoading ? "…" : versionCount})
               </button>
             </div>
           )}
@@ -647,9 +637,7 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                   <p className="text-[11px] text-slate-500">
                     {historyLoading
                       ? "Loading versions…"
-                      : `${history.length + (currentVersion ? 1 : 0)} version${
-                          history.length + (currentVersion ? 1 : 0) === 1 ? "" : "s"
-                        }`}
+                      : `${versionCount} version${versionCount === 1 ? "" : "s"}`}
                   </p>
                 </div>
               </div>
@@ -666,12 +654,70 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
             <div className="p-4 overflow-y-auto flex-1 space-y-2.5">
               {historyLoading ? (
                 <p className="text-xs text-slate-500 py-8 text-center">Loading version history…</p>
-              ) : !currentVersion && history.length === 0 ? (
+              ) : !currentVersion && !visibleDraft && history.length === 0 ? (
                 <p className="text-xs text-slate-500 py-8 text-center">
-                  No approved SOP versions yet. Approved SOPs and previous versions appear here automatically.
+                  No SOP versions yet. Drafts, the live approved SOP, and previous versions appear here automatically.
                 </p>
               ) : (
                 <>
+                  {visibleDraft && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-left space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500 text-white text-[11px] font-bold">
+                          v{visibleDraft.version_no} · Draft
+                        </span>
+                        <span className="text-xs font-semibold text-amber-950 truncate min-w-0 flex-1">
+                          {visibleDraft.original_file_name || visibleDraft.title || `Version ${visibleDraft.version_no}`}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!sop?.draft_html_body) {
+                                toast.error("No HTML preview for this draft yet.");
+                                return;
+                              }
+                              openSopFullView(sop, { draft: true });
+                            }}
+                            disabled={!visibleDraft.has_html}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-md hover:bg-amber-100 disabled:opacity-40"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            View
+                          </button>
+                          {visibleDraft.has_html || visibleDraft.original_file_url ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadSopDocx({
+                                  source: "draft",
+                                  fallbackName:
+                                    visibleDraft.original_file_name ||
+                                    `task-sop-v${visibleDraft.version_no}-draft.docx`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-md hover:bg-amber-100"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-amber-800">
+                        {(visibleDraft.added_at || visibleDraft.added_by_name) && (
+                          <span>
+                            Added {visibleDraft.added_at ? formatVersionDate(visibleDraft.added_at) : ""}
+                            {visibleDraft.added_by_name ? ` by ${visibleDraft.added_by_name}` : ""}
+                          </span>
+                        )}
+                        <span>Not approved yet</span>
+                      </div>
+                      {visibleDraft.change_note && (
+                        <p className="text-xs text-amber-900 italic">“{visibleDraft.change_note}”</p>
+                      )}
+                    </div>
+                  )}
                   {currentVersion && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-left space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -697,17 +743,22 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                             <Eye className="w-3.5 h-3.5" />
                             View
                           </button>
-                          {currentVersion.original_file_url ? (
-                            <a
-                              href={currentVersion.original_file_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              download={currentVersion.original_file_name || `task-sop-v${currentVersion.version_no}.docx`}
+                          {currentVersion.has_html || currentVersion.original_file_url ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadSopDocx({
+                                  source: "live",
+                                  fallbackName:
+                                    currentVersion.original_file_name ||
+                                    `task-sop-v${currentVersion.version_no}.docx`,
+                                })
+                              }
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
                             >
                               <Download className="w-3.5 h-3.5" />
                               Download
-                            </a>
+                            </button>
                           ) : null}
                         </div>
                       </div>
@@ -753,17 +804,23 @@ export default function TaskSopEditor({ taskId, userId, onSopChanged, onDone }) 
                             <Eye className="w-3.5 h-3.5" />
                             {viewingHistoryId === ver.history_id ? "…" : "View"}
                           </button>
-                          {ver.original_file_url ? (
-                            <a
-                              href={ver.original_file_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              download={ver.original_file_name || `task-sop-v${ver.version_no}.docx`}
+                          {ver.has_html || ver.original_file_url ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadSopDocx({
+                                  source: "history",
+                                  historyId: ver.history_id,
+                                  fallbackName:
+                                    ver.original_file_name ||
+                                    `task-sop-v${ver.version_no}.docx`,
+                                })
+                              }
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50"
                             >
                               <Download className="w-3.5 h-3.5" />
                               Download
-                            </a>
+                            </button>
                           ) : null}
                           <button
                             type="button"
