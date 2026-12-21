@@ -1418,7 +1418,9 @@ const QATrackerReport = () => {
           'Shift': shiftDisplay,
           'Per Hour Target': tracker.tenure_target || 0,
           'Production': tracker.production || 0,
-          'Worked Hours': formatWorkedHours(tracker.worked_hours, tracker.worked_minutes),
+          'Worked Hours': formatWorkedHours(tracker.worked_hours, tracker.worked_minutes) === '—'
+            ? '-'
+            : formatWorkedHours(tracker.worked_hours, tracker.worked_minutes),
           'Billable Hours': tracker.billable_hours !== null && tracker.billable_hours !== undefined
             ? Number(tracker.billable_hours).toFixed(2)
             : "0.00",

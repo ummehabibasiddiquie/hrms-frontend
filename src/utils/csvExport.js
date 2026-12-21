@@ -53,8 +53,8 @@ export const downloadCSV = (csvContent, filename) => {
   // Ensure filename has .csv extension
   const csvFilename = filename.endsWith('.csv') ? filename : `${filename}.csv`;
   
-  // Create a Blob with CSV content
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  // UTF-8 BOM so Excel reads Unicode characters correctly instead of showing mojibake.
+  const blob = new Blob(['\uFEFF', csvContent], { type: 'text/csv;charset=utf-8;' });
   
   // Create a temporary download link
   const link = document.createElement('a');
