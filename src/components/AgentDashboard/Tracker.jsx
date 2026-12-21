@@ -31,7 +31,7 @@ import TaskSopViewer, { SopNoticeModal } from "../common/TaskSopViewer";
 import { requestDesktopReminderPermission } from "./ClockFileReminder";
 import { DateRangePicker } from "../common/CustomCalendar";
 import { Briefcase, ListChecks } from "lucide-react";
-import { formatISTDateTimeParts, getISTParts, formatISTDateMedium, todayISTISO } from "../../utils/dateTimeIST";
+import { formatISTDateTimeParts, getISTParts, formatISTDateMedium, formatISTDateISO, todayISTISO } from "../../utils/dateTimeIST";
 
 
 // Helper to get today's date in YYYY-MM-DD format (IST)
@@ -100,6 +100,8 @@ const Tracker = ({ embedded = false }) => {
   const [selectedProject, setSelectedProject] = useState("");
   const [selectedTask, setSelectedTask] = useState("");
   const [shiftType, setShiftType] = useState("day");
+  const rosterShiftRef = useRef("day");
+  const shiftChosenByUserRef = useRef(false);
   const [baseTarget, setBaseTarget] = useState("");
   const [baseTargetLoading, setBaseTargetLoading] = useState(false);
   const [productionTarget, setProductionTarget] = useState("");
@@ -234,7 +236,8 @@ const Tracker = ({ embedded = false }) => {
     // Reset basic form fields
     setSelectedProject("");
     setSelectedTask("");
-    setShiftType("day");
+    setShiftType(rosterShiftRef.current || "day");
+    shiftChosenByUserRef.current = false;
     setBaseTarget("");
     setProductionTarget("");
     setNotes("");
@@ -328,6 +331,27 @@ const Tracker = ({ embedded = false }) => {
     }
   };
 
+  const loadRosterShift = async () => {
+    if (!user?.user_id) return null;
+    try {
+      const res = await api.post("/tracker/clock/roster-shift", {
+        logged_in_user_id: user.user_id,
+      });
+      return res.data?.data || null;
+    } catch (error) {
+      logError("[Tracker] Roster shift failed:", error);
+      return null;
+    }
+  };
+
+  const applyRosterShiftSelection = (roster) => {
+    const rosterShift = String(roster?.shift || "").toUpperCase() === "NIGHT" ? "night" : "day";
+    rosterShiftRef.current = rosterShift;
+    if (shiftChosenByUserRef.current) return;
+    if (clockSession?.clock_in_at && clockSession?.shift) return;
+    setShiftType(rosterShift);
+  };
+
   const loadSessionTrackers = async () => {
     if (!user?.user_id) {
       setSessionTrackers([]);
@@ -336,14 +360,26 @@ const Tracker = ({ embedded = false }) => {
     const today = getTodayDate();
     try {
       setSessionTrackersLoading(true);
+      const roster = await loadRosterShift();
+      if (roster) applyRosterShiftSelection(roster);
+      const previousNightDate =
+        roster?.include_previous_night_shift && roster?.previous_night_date
+          ? String(roster.previous_night_date).slice(0, 10)
+          : "";
       const res = await api.post("/tracker/view", {
         logged_in_user_id: user.user_id,
         user_id: user.user_id,
-        date_from: today,
+        date_from: previousNightDate || today,
         date_to: today,
       });
       const rows = (res.data?.data?.trackers || [])
         .filter((t) => Number(t.user_id) === Number(user.user_id))
+        .filter((t) => {
+          if (!previousNightDate) return true;
+          const rowDate = formatISTDateISO(t.date_time, "");
+          if (rowDate !== previousNightDate) return true;
+          return String(t.shift || "").trim().toUpperCase() === "NIGHT";
+        })
         .map((tracker) => ({
           ...tracker,
           project_name: tracker.project_name || getProjectName(tracker.project_id),
@@ -2382,6 +2418,7 @@ const Tracker = ({ embedded = false }) => {
                     <SearchableSelect
                       value={shiftType}
                       onChange={(value) => {
+                        shiftChosenByUserRef.current = true;
                         setShiftType(value);
                         handleBlur('shiftType');
                       }}
