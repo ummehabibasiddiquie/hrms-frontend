@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Mark } from "@tiptap/core";
+import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -121,6 +122,126 @@ function stripPastedFonts(html) {
   } catch {
     return html;
   }
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || "").replace(/[^0-9a-fA-F]/g, "");
+  const length = clean.length - (clean.length % 2);
+  const bytes = new Uint8Array(length / 2);
+  for (let i = 0; i < length; i += 2) {
+    bytes[i / 2] = parseInt(clean.slice(i, i + 2), 16);
+  }
+  return bytes;
+}
+
+function imageTypeFromBytes(bytes) {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return "image/gif";
+  }
+  return null;
+}
+
+/** Read screenshots embedded in the RTF that Word puts on the clipboard. */
+export function extractRtfImages(rtf) {
+  const source = String(rtf || "");
+  if (!source.includes("\\pict")) return [];
+
+  const images = [];
+  const stack = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\") {
+      if (source[i + 1] === "\\" || source[i + 1] === "{" || source[i + 1] === "}") {
+        i += 2;
+        continue;
+      }
+      const word = source.slice(i + 1).match(/^[a-zA-Z]+/);
+      if (word && stack.length) {
+        if (word[0] === "shppict") stack[stack.length - 1].shppict = true;
+        if (word[0] === "nonshppict") stack[stack.length - 1].nonshppict = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "{") {
+      stack.push({ start: i, shppict: false, nonshppict: false, pict: source.startsWith("\\pict", i + 1) });
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      const group = stack.pop();
+      if (group?.pict) {
+        const insideNonshppict = stack.some((item) => item.nonshppict) || group.nonshppict;
+        const hasShppict = source.includes("\\shppict");
+        const insideShppict = stack.some((item) => item.shppict) || group.shppict;
+        if (!(hasShppict && insideNonshppict && !insideShppict)) {
+          const body = source.slice(group.start, i + 1);
+          let type = null;
+          if (/\\pngblip\b/.test(body)) type = "image/png";
+          else if (/\\jpegblip\b/.test(body)) type = "image/jpeg";
+          const hex = body
+            .replace(/\\'[0-9a-fA-F]{2}/g, "")
+            .replace(/\\[a-zA-Z]+-?\d* ?/g, "")
+            .replace(/[{}]/g, "")
+            .replace(/[^0-9a-fA-F]/g, "");
+          if (type && hex.length >= 16) {
+            const bytes = hexToBytes(hex);
+            const detected = imageTypeFromBytes(bytes) || type;
+            images.push({ bytes, type: detected });
+          } else {
+            images.push(null);
+          }
+        }
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return images;
+}
+
+function dataUriToFile(src, index) {
+  const match = String(src || "").match(/^data:([^;,]+)?(;base64)?,(.*)$/s);
+  if (!match) return null;
+  const type = match[1] || "image/png";
+  if (!type.startsWith("image/")) return null;
+  try {
+    let bytes;
+    if (match[2]) {
+      const binary = atob(match[3].replace(/\s/g, ""));
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    } else {
+      bytes = new TextEncoder().encode(decodeURIComponent(match[3]));
+    }
+    const ext = type.split("/")[1] || "png";
+    return new File([bytes], `pasted-screenshot-${index + 1}.${ext}`, { type });
+  } catch {
+    return null;
+  }
+}
+
+function needsUploadedImage(src) {
+  const value = String(src || "").trim().toLowerCase();
+  if (!value) return true;
+  if (value.startsWith("data:")) return true;
+  if (value.startsWith("file:")) return true;
+  if (value.startsWith("blob:")) return true;
+  if (/^[a-z]:[\\/]/i.test(value)) return true;
+  return false;
+}
+
+function pastedHtmlHasText(html) {
+  const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html");
+  return Boolean((doc.body.textContent || "").replace(/\u00a0/g, " ").trim());
 }
 
 function ToolbarBtn({ active, disabled, onClick, title, children }) {
@@ -422,8 +543,137 @@ export default function SopRichEditor({
       },
       transformPastedHTML: (html) => stripPastedFonts(html),
       handlePaste: (view, event) => {
-        const items = Array.from(event.clipboardData?.items || []);
+        const clipboard = event.clipboardData;
+        const items = Array.from(clipboard?.items || []);
         const imageItem = items.find((item) => item.type?.startsWith("image/"));
+        const pastedHtml = clipboard?.getData("text/html") || "";
+        const documentHtml = pastedHtml && pastedHtmlHasText(pastedHtml) ? pastedHtml : "";
+        const htmlImages = documentHtml
+          ? Array.from(
+              new DOMParser()
+                .parseFromString(`<div>${documentHtml}</div>`, "text/html")
+                .querySelectorAll("img")
+            )
+          : [];
+        const rtf = clipboard?.getData("text/rtf") || "";
+        const documentHasImages =
+          htmlImages.length > 0 || (Boolean(documentHtml) && /\\pict\b/.test(rtf));
+
+        // A full document copied with Select All includes its text and screenshots.
+        // Keep that document together, and upload each screenshot so it stays visible.
+        if (documentHtml && documentHasImages) {
+          event.preventDefault();
+          const from = view.state.selection.from;
+          const to = view.state.selection.to;
+          const rtfImages = extractRtfImages(rtf);
+          const doc = new DOMParser().parseFromString(
+            `<div id="sop-paste-root">${stripPastedFonts(documentHtml)}</div>`,
+            "text/html"
+          );
+          const root = doc.getElementById("sop-paste-root");
+          const images = Array.from(root?.querySelectorAll("img") || []);
+
+          const uploadTasks = images.map(async (img, index) => {
+            const src = img.getAttribute("src") || "";
+            if (!needsUploadedImage(src)) return { img, ok: true };
+
+            let file = null;
+            if (src.toLowerCase().startsWith("data:")) {
+              file = dataUriToFile(src, index);
+            }
+            if (!file && src.toLowerCase().startsWith("blob:")) {
+              try {
+                const response = await fetch(src);
+                const blob = await response.blob();
+                file = new File([blob], `pasted-screenshot-${index + 1}.png`, {
+                  type: blob.type || "image/png",
+                });
+              } catch {
+                file = null;
+              }
+            }
+            if (!file) {
+              const embedded = rtfImages[index];
+              if (embedded?.bytes?.length) {
+                const ext = embedded.type === "image/jpeg" ? "jpg" : embedded.type.split("/")[1] || "png";
+                file = new File([embedded.bytes], `pasted-screenshot-${index + 1}.${ext}`, {
+                  type: embedded.type,
+                });
+              }
+            }
+            if (!file && images.length === 1 && imageItem) {
+              file = imageItem.getAsFile();
+            }
+            if (!file) return { img, ok: false };
+
+            const url = await uploadImageFile(file);
+            if (!url) return { img, ok: false };
+            img.setAttribute("src", url);
+            if (!img.getAttribute("alt")) img.setAttribute("alt", "Screenshot");
+            return { img, ok: true };
+          });
+
+          Promise.all(uploadTasks).then((results) => {
+            let missing = 0;
+            results.forEach(({ img, ok }) => {
+              if (!ok) {
+                missing += 1;
+                img.remove();
+              }
+            });
+
+            // Word can store screenshots only in RTF. If the HTML has no image tags,
+            // add those screenshots after the pasted text.
+            if (images.length === 0 && rtfImages.some(Boolean)) {
+              missing = -1;
+            }
+
+            const insertHtml = async () => {
+              if (missing === -1) {
+                missing = 0;
+                for (let index = 0; index < rtfImages.length; index += 1) {
+                  const embedded = rtfImages[index];
+                  if (!embedded?.bytes?.length) {
+                    missing += 1;
+                    continue;
+                  }
+                  const ext = embedded.type === "image/jpeg" ? "jpg" : "png";
+                  const file = new File([embedded.bytes], `pasted-screenshot-${index + 1}.${ext}`, {
+                    type: embedded.type,
+                  });
+                  const url = await uploadImageFile(file);
+                  if (!url) {
+                    missing += 1;
+                    continue;
+                  }
+                  const img = doc.createElement("img");
+                  img.setAttribute("src", url);
+                  img.setAttribute("alt", "Screenshot");
+                  const paragraph = doc.createElement("p");
+                  paragraph.appendChild(img);
+                  root.appendChild(paragraph);
+                }
+              }
+
+              if (!root || view.isDestroyed) return;
+              const slice = ProseMirrorDOMParser.fromSchema(view.state.schema).parseSlice(root);
+              const size = view.state.doc.content.size;
+              const start = Math.min(from, size);
+              const end = Math.min(Math.max(to, start), size);
+              view.dispatch(view.state.tr.replaceRange(start, end, slice).scrollIntoView());
+              if (missing > 0) {
+                toast.error(
+                  missing === 1
+                    ? "1 screenshot from the copied document could not be pasted"
+                    : `${missing} screenshots from the copied document could not be pasted`
+                );
+              }
+            };
+            insertHtml();
+          });
+          return true;
+        }
+
         if (!imageItem) return false;
         event.preventDefault();
         const file = imageItem.getAsFile();
