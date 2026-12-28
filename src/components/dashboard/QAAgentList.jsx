@@ -96,6 +96,8 @@ const mapPendingQcRecord = (record) => {
     ...record,
     id: qcRecordId,
     agent_name: record.agent_name,
+    qa_name: record.qa_name,
+    qa_user_id: record.qa_user_id,
     project_name: record.project_name,
     task_name: record.task_name,
     type,
@@ -332,11 +334,12 @@ const PendingQCFilesTable = ({ trackers, handleQCForm, qcFormLoading, handleSave
   return (
     <>
       <div className="bg-white rounded-xl shadow-lg border border-slate-200 overflow-x-auto">
-        <table className="w-full min-w-[980px] text-sm">
+        <table className="w-full min-w-[1080px] text-sm">
           <thead className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white">
             <tr>
               <th className="px-3 py-3 text-left font-semibold whitespace-nowrap">Type</th>
               <th className="px-3 py-3 text-left font-semibold whitespace-nowrap">Agent</th>
+              <th className="px-3 py-3 text-left font-semibold whitespace-nowrap">QA</th>
               <th className="px-3 py-3 text-left font-semibold min-w-[220px]">Project / Task</th>
               <th className="px-3 py-3 text-left font-semibold w-[7.5rem]">Work Date</th>
               <th className="px-3 py-3 text-left font-semibold w-[7.5rem]">File Submitted</th>
@@ -358,6 +361,9 @@ const PendingQCFilesTable = ({ trackers, handleQCForm, qcFormLoading, handleSave
                   </td>
                   <td className="px-4 py-3 font-medium text-slate-800">
                     {tracker.agent_name || tracker.user_name || "—"}
+                  </td>
+                  <td className="px-3 py-3 font-medium text-slate-800 whitespace-nowrap">
+                    {tracker.qa_name || "—"}
                   </td>
                   <td className="px-3 py-3 align-top max-w-[260px]">
                     <div>
@@ -844,6 +850,7 @@ const QAAgentList = () => {
     if (!query) return true;
     return (
       String(file.user_name || file.agent_name || "").toLowerCase().includes(query) ||
+      String(file.qa_name || "").toLowerCase().includes(query) ||
       String(file.project_name || "").toLowerCase().includes(query) ||
       String(file.task_name || "").toLowerCase().includes(query)
     );
@@ -1799,7 +1806,7 @@ const QAAgentList = () => {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => handleSearchChange(e.target.value)}
-                      placeholder="Search agent, project, or task..."
+                      placeholder="Search agent, QA, project, or task..."
                       className="w-full pl-10 pr-9 py-2.5 text-sm font-medium border-2 border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-slate-50 hover:bg-white transition-all placeholder:text-slate-400"
                     />
                     {searchQuery && (
