@@ -641,7 +641,7 @@ const BiometricAttendance = () => {
             onClick={() => setAttendanceSection("mapping")}
             className={`px-3 py-2 text-sm font-semibold ${attendanceSection === "mapping" ? "bg-violet-600 text-white" : "bg-white text-slate-600"}`}
           >
-            COSEC Mapping
+            Biometric mapping
           </button>
         </div>
       )}

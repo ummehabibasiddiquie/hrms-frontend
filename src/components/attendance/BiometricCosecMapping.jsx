@@ -108,7 +108,7 @@ const BiometricCosecMapping = ({ embedded = false }) => {
     <div className={embedded ? "space-y-5" : "max-w-7xl mx-auto space-y-5 pb-10"}>
       {!embedded && (
       <div>
-        <h1 className="text-2xl font-bold text-slate-800">COSEC User Mapping</h1>
+        <h1 className="text-2xl font-bold text-slate-800">Biometric mapping</h1>
         <p className="text-sm text-slate-500">Link biometric users to HRMS employees. Names only suggest a match.</p>
       </div>
       )}
@@ -118,7 +118,7 @@ const BiometricCosecMapping = ({ embedded = false }) => {
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-semibold text-slate-800 flex items-center gap-2">
-            <CalendarDays className="w-4 h-4" /> COSEC User Mapping
+            <CalendarDays className="w-4 h-4" /> Biometric mapping
           </h2>
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm text-slate-500">{cosecUsers.length} users</span>
