@@ -581,7 +581,7 @@ const BiometricAttendance = () => {
               <label className="block text-xs font-semibold text-slate-500 mb-1">Employee</label>
               <SearchableSelect
                 value={selectedUserId}
-                onChange={setSelectedUserId}
+                onChange={(val) => { setSelectedUserId(val); applyLast30(); }}
                 options={employeeOptions}
                 placeholder="Select employee"
               />
