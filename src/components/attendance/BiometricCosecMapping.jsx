@@ -25,7 +25,7 @@ const BiometricCosecMapping = ({ embedded = false }) => {
       .filter((row) => !mappedIds.has(Number(row.user_id)))
       .map((row) => ({
         value: String(row.user_id),
-        label: row.user_name || "Employee",
+        label: row.role_name ? `${row.user_name || "Employee"} (${row.role_name})` : row.user_name || "Employee",
       }));
   }, [cosecUsers, employees]);
 
