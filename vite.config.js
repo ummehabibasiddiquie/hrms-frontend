@@ -54,6 +54,7 @@ export default defineConfig(({ mode }) => {
           "/api_log_list",
           "/user_monthly_report",
           "/health",
+          "/api/biometric",
         ].map((pathPrefix) => [
           pathPrefix,
           { target: apiBaseURL, changeOrigin: true, secure: false },

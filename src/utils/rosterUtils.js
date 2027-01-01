@@ -1,4 +1,5 @@
 import { formatISTDateTimeLong } from "./dateTimeIST";
+import { shiftBadgeLabel } from "./shiftOptions";
 
 const MONTH_NAMES = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
@@ -273,7 +274,7 @@ export function getDayDisplayInfo(day, options = null) {
       ? "bg-teal-100 border-teal-500"
       : "bg-green-50 border-green-200";
     primaryLabel = "Working";
-    if (effectiveDay.shift) badges.push(isNightShift ? "Night" : "Day");
+    if (effectiveDay.shift) badges.push(shiftBadgeLabel(effectiveDay));
     badges.push("Full Day");
     if (effectiveDay.holiday_id) badges.push("Holiday");
   }
@@ -286,12 +287,12 @@ export function getDayDisplayInfo(day, options = null) {
     effectiveDay.day_type !== "Left" &&
     !(isHalfLeave || isHalfWorking)
   ) {
-    badges.push(isNightShift ? "Night" : "Day");
+    badges.push(shiftBadgeLabel(effectiveDay));
   }
   if (isHalfLeave || isHalfWorking) {
     if (effectiveDay.shift) {
       // Keep Night/Day near the front so it stays visible with "Awaiting approval"
-      badges.splice(1, 0, isNightShift ? "Night" : "Day");
+      badges.splice(1, 0, shiftBadgeLabel(effectiveDay));
     }
   }
   // Show hours for half working, half leave, and full working days
@@ -327,7 +328,7 @@ export function getDayDisplayInfo(day, options = null) {
   }
 
   // Keep Night/Day visible when badges are truncated in the week grid
-  const shiftBadgeIdx = badges.findIndex((b) => b === "Night" || b === "Day");
+  const shiftBadgeIdx = badges.findIndex((b) => b === "Night Shift" || b === "QA Shift" || b === "General Shift");
   if (shiftBadgeIdx > 1) {
     const [shiftBadge] = badges.splice(shiftBadgeIdx, 1);
     badges.splice(hasPending ? 1 : 0, 0, shiftBadge);

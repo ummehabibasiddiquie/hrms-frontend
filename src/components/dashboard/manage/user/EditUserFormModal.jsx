@@ -140,6 +140,8 @@ const EditUserFormModal = ({
             company_joining_date: user.company_joining_date
               ? String(user.company_joining_date).slice(0, 10)
               : "",
+            biometric_user_id: user.biometric_user_id || "",
+            shift_code: user.shift_code || (Number(user.role_id) === 5 ? "QA" : "GENERAL"),
             address: user.user_address || user.address || "",
           };
           
@@ -203,6 +205,8 @@ const EditUserFormModal = ({
         tenure: 'user_tenure',
         joining_date: 'joining_date',
         company_joining_date: 'company_joining_date',
+        biometric_user_id: 'biometric_user_id',
+        shift_code: 'shift_code',
         address: 'user_address',
         role: 'role_id',
         designation: 'designation_id',
@@ -249,6 +253,14 @@ const EditUserFormModal = ({
           if (iso && iso !== originalIso) {
             payload[backendKey] = iso;
             changedFieldsLog.push(`${frontendKey} → ${backendKey}: "${originalValue}" → "${iso}"`);
+          }
+          return;
+        }
+
+        if (frontendKey === 'biometric_user_id') {
+          if (hasChanged) {
+            payload[backendKey] = String(currentValue || "").trim();
+            changedFieldsLog.push(`${frontendKey} → ${backendKey}: "${originalValue}" → "${payload[backendKey]}"`);
           }
           return;
         }

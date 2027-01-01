@@ -132,6 +132,8 @@ const UsersManagement = ({
           tenure: "",
           joining_date: todayISTISO(),
           company_joining_date: "",
+          biometric_user_id: "",
+          shift_code: "GENERAL",
           profile_picture: null,
      };
 
@@ -387,6 +389,10 @@ const UsersManagement = ({
                     joiningDateToIso(newUser.company_joining_date) || newUser.company_joining_date
                );
           }
+          if (newUser.biometric_user_id) {
+               formData.append('biometric_user_id', String(newUser.biometric_user_id).trim());
+          }
+          formData.append('shift_code', newUser.shift_code || (Number(newUser.role) === 5 ? 'QA' : 'GENERAL'));
           formData.append('device_id', deviceInfo.device_id);
           formData.append('device_type', deviceInfo.device_type);
           if (authUser?.user_id) {

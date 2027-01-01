@@ -40,6 +40,7 @@ import SopLibrary from '../components/sop/SopLibrary';
 import MyProjects from '../components/common/MyProjects';
 import ReportEmails from '../components/dashboard/manage/ReportEmails';
 import MyRoster from '../components/roster/MyRoster';
+import BiometricAttendance from '../components/attendance/BiometricAttendance';
 import QAHoursTracker from '../components/QAAgentDashboard/QAHoursTracker';
 import QATabsNavigation from '../components/QAAgentDashboard/QATabsNavigation';
 import QAIndividualAuditReport from '../components/QAAgentDashboard/QAIndividualAuditReport';
@@ -135,6 +136,11 @@ const DashboardPage = ({
       setSearchParams({ tab: 'manage', adminTab: 'roster' }, { replace: true });
       setActiveTab('manage');
       setAdminActiveTab('roster');
+      return;
+    }
+    if (tabParam === 'cosec_mapping') {
+      setSearchParams({ tab: 'biometric_attendance', section: 'mapping' }, { replace: true });
+      setActiveTab('biometric_attendance');
       return;
     }
     if (tabParam && tabParam !== activeTab) {
@@ -311,6 +317,8 @@ const DashboardPage = ({
             tenure: u.user_tenure ?? u.tenure ?? '',
             joining_date: u.joining_date ? String(u.joining_date).slice(0, 10) : '',
             company_joining_date: u.company_joining_date ? String(u.company_joining_date).slice(0, 10) : '',
+            biometric_user_id: u.biometric_user_id || '',
+            shift_code: u.shift_code || (Number(u.role_id) === 5 ? 'QA' : 'GENERAL'),
             profile_picture: u.profile_picture || null,
             is_active: u.is_active ?? 1
           };
@@ -661,6 +669,10 @@ const DashboardPage = ({
         <div className="max-w-7xl mx-auto mt-2">
           <QAHoursTracker mode="self" />
         </div>
+      )}
+
+      {activeTab === 'biometric_attendance' && (
+        <BiometricAttendance />
       )}
 
       {/* Show message if user tries to access Manage tab without permission */}

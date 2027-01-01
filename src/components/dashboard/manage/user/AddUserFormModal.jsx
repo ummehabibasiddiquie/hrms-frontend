@@ -13,6 +13,9 @@ import SearchableSelect from "../../../common/SearchableSelect";
 import MultiSelectWithCheckbox from "../../../common/MultiSelectWithCheckbox";
 import { SingleDatePicker } from "../../../common/CustomCalendar";
 import { todayISTISO } from "../../../../utils/dateTimeIST";
+import { useAuth } from "../../../../context/AuthContext";
+import { fetchBiometricMappingOptions } from "../../../../services/biometricService";
+import { SHIFT_OPTIONS } from "../../../../utils/shiftOptions";
 
 /** Show joining date as dd/mm/yyyy. Accepts YYYY-MM-DD from the API. */
 export function joiningDateToDisplay(value) {
@@ -78,6 +81,17 @@ const AddUserFormModal = ({
      const [submitAttempted, setSubmitAttempted] = useState(false);
      // Track password visibility
      const [showPassword, setShowPassword] = useState(false);
+     const { user: authUser } = useAuth();
+     const roleId = Number(authUser?.role_id || authUser?.user_role_id || 0);
+     const roleName = String(authUser?.role_name || authUser?.user_role || authUser?.role || "").toLowerCase();
+     const canMapBiometric =
+          roleId === 1 ||
+          roleId === 2 ||
+          roleName === "admin" ||
+          roleName === "super admin" ||
+          roleName === "hr" ||
+          roleName.includes(" hr");
+     const [biometricOptions, setBiometricOptions] = useState([]);
 
      /**
       * Role-based field visibility configuration
@@ -516,6 +530,28 @@ const AddUserFormModal = ({
           }
      }, [isEditMode]);
 
+     useEffect(() => {
+          if (!canMapBiometric) {
+               setBiometricOptions([]);
+               return undefined;
+          }
+          let cancelled = false;
+          const loadOptions = async () => {
+               try {
+                    const data = await fetchBiometricMappingOptions(isEditMode ? (newUser.user_id || newUser.id) : undefined);
+                    if (!cancelled) {
+                         setBiometricOptions(Array.isArray(data?.options) ? data.options : []);
+                    }
+               } catch {
+                    if (!cancelled) setBiometricOptions([]);
+               }
+          };
+          loadOptions();
+          return () => {
+               cancelled = true;
+          };
+     }, [canMapBiometric, isEditMode, newUser.user_id, newUser.id]);
+
      // Map string values to dropdown IDs for correct selection in edit mode only
      useEffect(() => {
           if (isEditMode) {
@@ -681,6 +717,21 @@ const AddUserFormModal = ({
                                         error={hasError("role")}
                                         errorMessage={getErrorMessage("role")}
                                    />
+                              </div>
+
+                              <div>
+                                   <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        Shift
+                                   </label>
+                                   <SearchableSelect
+                                        value={newUser.shift_code || (Number(newUser.role) === 5 || Number(newUser.role_id) === 5 ? "QA" : "GENERAL")}
+                                        onChange={(val) => setNewUser({ ...newUser, shift_code: val || "GENERAL" })}
+                                        options={SHIFT_OPTIONS}
+                                        placeholder="Select shift"
+                                   />
+                                   <p className="mt-1 text-xs text-slate-500">
+                                        Default shift for this employee. Roster days can change it when the shift rotates.
+                                   </p>
                               </div>
 
                               {/* Phone Number Input - Numeric only validation */}
@@ -945,6 +996,46 @@ const AddUserFormModal = ({
                                              <p className="mt-1 text-xs text-red-600">{getErrorMessage("tenure")}</p>
                                         )}
                                    </div>
+                              )}
+
+                              {/* Biometric / COSEC UserID — admin/HR only */}
+                              {canMapBiometric && (
+                              <div className="md:col-span-1">
+                                   <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        COSEC user
+                                   </label>
+                                   {biometricOptions.length > 0 ? (
+                                        <SearchableSelect
+                                             value={newUser.biometric_user_id || ""}
+                                             onChange={(val) => setNewUser({ ...newUser, biometric_user_id: val || "" })}
+                                             options={[
+                                                  { value: "", label: "Not mapped" },
+                                                  ...biometricOptions.map((row) => ({
+                                                       value: String(row.biometric_user_id),
+                                                       label: row.full_name || "COSEC user",
+                                                  })),
+                                                  ...(newUser.biometric_user_id &&
+                                                  !biometricOptions.some((row) => String(row.biometric_user_id) === String(newUser.biometric_user_id))
+                                                       ? [{ value: String(newUser.biometric_user_id), label: "Mapped COSEC user" }]
+                                                       : []),
+                                             ]}
+                                             placeholder="Select COSEC user"
+                                             isClearable
+                                        />
+                                   ) : (
+                                        <input
+                                             type="text"
+                                             maxLength={50}
+                                             className="block w-full px-3 py-3 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                             placeholder="COSEC UserID"
+                                             value={newUser.biometric_user_id || ""}
+                                             onChange={(e) => setNewUser({ ...newUser, biometric_user_id: e.target.value })}
+                                        />
+                                   )}
+                                   <p className="mt-1 text-xs text-slate-500">
+                                        Links this employee to door punches. Leave blank if not mapped yet.
+                                   </p>
+                              </div>
                               )}
 
                               {/* Address - Optional field */}

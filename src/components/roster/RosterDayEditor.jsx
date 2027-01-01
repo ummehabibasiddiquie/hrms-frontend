@@ -7,6 +7,7 @@ import {
 } from "../../services/rosterService";
 import { showApiError } from "../../utils/errorMessages";
 import { toDateOnlyString, getRosterLockMessage, isRosterLocked } from "../../utils/rosterUtils";
+import { SHIFT_OPTIONS, namedShiftFromRosterDay } from "../../utils/shiftOptions";
 
 const LEAVE_ROSTER = "LeaveRoster";
 const LEAVE_UNROSTERED = "LeaveUnrostered";
@@ -33,7 +34,7 @@ const RosterDayEditor = ({
 
   const [dayForm, setDayForm] = useState({
     day_type: "Working",
-    shift: "DAY",
+    shift: "GENERAL",
     working_hours: 9,
   });
 
@@ -63,7 +64,7 @@ const RosterDayEditor = ({
     }
     setDayForm({
       day_type: proposedType,
-      shift: day.shift || "DAY",
+      shift: namedShiftFromRosterDay(day),
       working_hours: workingHours,
     });
     setLeaveForm({
@@ -308,8 +309,9 @@ const RosterDayEditor = ({
                       onChange={(e) => setDayForm({ ...dayForm, shift: e.target.value })}
                       className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2"
                     >
-                      <option value="DAY">Day</option>
-                      <option value="NIGHT">Night</option>
+                      {SHIFT_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
                     </select>
                   </label>
                   {dayForm.day_type === "Working" && (

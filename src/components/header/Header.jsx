@@ -185,7 +185,11 @@ const Header = ({
       setIsMobileMenuOpen(false);
       return;
     }
-    
+    if (view === 'ATTENDANCE') {
+      navigate(dashboardTabUrl('biometric_attendance'));
+      setIsMobileMenuOpen(false);
+      return;
+    }
     if (view === ViewState.ADMIN_PANEL) {
       navigate(dashboardTabUrl('manage'));
       setIsMobileMenuOpen(false);
@@ -243,6 +247,7 @@ const Header = ({
     if (roleId === 6 || (role.includes('AGENT') && !role.includes('QA') && roleId !== 5)) {
       return [
         { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+        { view: "ATTENDANCE", label: "Attendance", icon: Clock },
         { view: "MY_ROSTER", label: "My Roster", icon: CalendarDays },
         { view: ViewState.ENTRY, label: "Tracker", icon: PenTool },
         { view: "AI_EVALUATION", label: "AI", icon: Brain },
@@ -254,6 +259,7 @@ const Header = ({
         if (roleId === 5) {
           return [
             { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+            { view: "ATTENDANCE", label: "Attendance", icon: Clock },
             { view: "MY_REPORT", label: "My Report", icon: Clock },
             { view: "MY_ROSTER", label: "My Roster", icon: CalendarDays },
             { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
@@ -264,6 +270,7 @@ const Header = ({
         if (roleId === 3 || roleId === 8) {
           return [
             { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+            { view: "ATTENDANCE", label: "Attendance", icon: Clock },
             { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
             { view: "QA_HOURS", label: "QA Report", icon: Clock },
             { view: ViewState.ADMIN_PANEL, label: "Manage", icon: Settings },
@@ -272,6 +279,7 @@ const Header = ({
         if (roleId === 4) {
           return [
             { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+            { view: "ATTENDANCE", label: "Attendance", icon: Clock },
             { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
             { view: ViewState.ADMIN_PANEL, label: "Manage", icon: Settings },
           ];
@@ -280,6 +288,7 @@ const Header = ({
           // Team Leader: team view plus QA work (QC on agents where they are set as the QA)
           return [
             { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+            { view: "ATTENDANCE", label: "Attendance", icon: Clock },
             { view: "MY_REPORT", label: "My Report", icon: Clock },
             { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
             { view: ViewState.ADMIN_PANEL, label: "Manage", icon: Settings },
@@ -288,6 +297,7 @@ const Header = ({
         // All other role_ids (not admin/superadmin)
         return [
           { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+          { view: "ATTENDANCE", label: "Attendance", icon: Clock },
           { view: ViewState.ADMIN_PANEL, label: "Manage", icon: Settings },
         ];
       }
@@ -296,6 +306,7 @@ const Header = ({
     if (role.includes('QA')) {
       return [
         { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+        { view: "ATTENDANCE", label: "Attendance", icon: Clock },
         { view: "MY_REPORT", label: "My Report", icon: Clock },
         { view: "MY_ROSTER", label: "My Roster", icon: CalendarDays },
         { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
@@ -307,6 +318,7 @@ const Header = ({
       // Team Leader: team view plus QA work (QC on agents where they are set as the QA)
       return [
         { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+        { view: "ATTENDANCE", label: "Attendance", icon: Clock },
         { view: "MY_REPORT", label: "My Report", icon: Clock },
         { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
         { view: ViewState.ADMIN_PANEL, label: "Manage", icon: Settings },
@@ -315,6 +327,7 @@ const Header = ({
     if (role.includes('ASSISTANT') || role.includes('ASST')) {
       return [
         { view: ViewState.DASHBOARD, label: "Analytics", icon: LayoutDashboard },
+        { view: "ATTENDANCE", label: "Attendance", icon: Clock },
         { view: "TRACKER_REPORT", label: "Tracker", icon: FileText },
         { view: ViewState.ADMIN_PANEL, label: "Manage", icon: Settings },
       ];
@@ -334,6 +347,10 @@ const Header = ({
 
   const navItems = (() => {
     const items = getNavItems();
+    if (!items.some((i) => i.view === "ATTENDANCE")) {
+      const analyticsIdx = items.findIndex((i) => i.view === ViewState.DASHBOARD);
+      items.splice(analyticsIdx >= 0 ? analyticsIdx + 1 : 0, 0, { view: "ATTENDANCE", label: "Attendance", icon: Clock });
+    }
     const insertAfter = (view, tab) => {
       if (!items.length || items.some((i) => i.view === tab.view)) return;
       const idx = items.findIndex((i) => i.view === view);
@@ -451,6 +468,10 @@ const Header = ({
 
     if (view === 'REPORT_EMAILS') {
       return currentPath === '/dashboard' && currentTab === 'report_emails';
+    }
+
+    if (view === 'ATTENDANCE') {
+      return currentPath === '/dashboard' && currentTab === 'biometric_attendance';
     }
 
     // Check for Manage/Admin Panel
