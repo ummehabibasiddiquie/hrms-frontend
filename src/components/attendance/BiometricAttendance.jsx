@@ -241,7 +241,7 @@ const AttendanceLogPanel = ({ row, anchorEl, onClose, onVisualize }) => {
 
   if (!row) return null;
   const pairs = logPairs(row);
-  const statusLabel = row.status === "PRESENT" ? "Present" : row.status === "NO_PUNCHES" ? "No punches" : String(row.status || "").replace("_", " ");
+  const statusLabel = row.status === "PRESENT" ? "Present" : row.status === "IN_PROGRESS" ? "In progress" : row.status === "NO_PUNCHES" ? "No punches" : String(row.status || "").replace("_", " ");
   return createPortal(
     <div
       ref={panelRef}
@@ -312,7 +312,7 @@ const AttendanceVisual = ({ row }) => {
   return (
     <div className="relative h-2 rounded-full bg-slate-100 overflow-hidden min-w-[140px]">
       <div
-        className={`absolute top-0 h-2 rounded-full ${row.status === "PRESENT" ? "bg-cyan-400" : "bg-amber-400"}`}
+        className={`absolute top-0 h-2 rounded-full ${row.status === "PRESENT" || row.status === "IN_PROGRESS" ? "bg-cyan-400" : "bg-amber-400"}`}
         style={{ left: `${left}%`, width: `${width}%` }}
       />
     </div>
@@ -708,7 +708,7 @@ const BiometricAttendance = () => {
           <p className="text-2xl font-bold text-slate-800">{clockLabel(todayRow?.first_in)}</p>
           <p className="text-sm text-slate-500 mt-1">{dayLabel(timingDate)}</p>
           <p className="text-sm text-slate-600 mt-3">
-            {todayRow?.punch_count ? String(todayRow.status).replace("_", " ") : emptyDayLabel(todayRow)}
+            {todayRow?.punch_count ? (todayRow.status === "IN_PROGRESS" ? "In progress" : String(todayRow.status).replace("_", " ")) : emptyDayLabel(todayRow)}
             {todayRow?.arrival ? ` · ${lateLabel(todayRow)}` : ""}
           </p>
         </div>
