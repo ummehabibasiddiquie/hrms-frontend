@@ -571,7 +571,6 @@ const BiometricAttendance = () => {
           <h1 className="text-2xl font-bold text-slate-800">Attendance</h1>
           <p className="text-sm text-slate-500">
             {selectedEmployeeName}
-            {cosecNameLabel(attendance?.cosec_full_name) ? ` · ${cosecNameLabel(attendance.cosec_full_name)}` : ""}
             {attendance?.shift_name ? ` · ${attendance.shift_name}` : ""}
           </p>
         </div>
