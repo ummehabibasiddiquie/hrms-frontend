@@ -19,6 +19,8 @@ import api from '../../services/api';
 import { getFriendlyErrorMessage } from '../../utils/errorMessages';
 import ErrorMessage from '../common/ErrorMessage';
 import { DateRangePicker } from '../common/CustomCalendar';
+import { formatISTDateTimeParts, todayISTISO } from "../../utils/dateTimeIST";
+
 
 const QAIndividualAuditReport = () => {
   const { user } = useAuth();
@@ -42,39 +44,14 @@ const QAIndividualAuditReport = () => {
     return 'bg-slate-100 text-slate-700';
   };
 
-  // Helper function to format date and time
+  // Helper function to format date and time (IST)
   const formatDateTime = (dateTimeString) => {
     if (!dateTimeString || dateTimeString === '-') return { date: '-', time: '-' };
-    
-    try {
-      const date = new Date(dateTimeString);
-      const day = date.getDate();
-      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const month = monthNames[date.getMonth()];
-      const year = date.getFullYear();
-      const formattedDate = `${day}/${month}/${year}`;
-      
-      let hours = date.getHours();
-      const minutes = String(date.getMinutes()).padStart(2, '0');
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12 || 12;
-      const formattedTime = `${hours}:${minutes} ${ampm}`;
-      
-      return { date: formattedDate, time: formattedTime };
-    } catch (e) {
-      console.error('[QAIndividualAuditReport] Error formatting date:', e);
-      return { date: dateTimeString, time: '' };
-    }
+    return formatISTDateTimeParts(dateTimeString);
   };
 
-  // Helper function to get today's date in YYYY-MM-DD format
-  const getTodayDate = () => {
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = String(today.getMonth() + 1).padStart(2, '0');
-    const day = String(today.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  // Helper function to get today's date in YYYY-MM-DD format (IST)
+  const getTodayDate = () => todayISTISO() || "";
 
   // State management
   const [auditData, setAuditData] = useState([]);
@@ -290,10 +267,8 @@ const QAIndividualAuditReport = () => {
                   <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">Agent Name</th>
                   <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">Project</th>
                   <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">Task</th>
-                  <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">Total QCs</th>
                   <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">QC Score</th>
                   <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">QC Checked File</th>
-                  <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">Status</th>
                   <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider">Error Notes</th>
                 </tr>
               </thead>
@@ -318,9 +293,6 @@ const QAIndividualAuditReport = () => {
                         <span className="text-sm font-medium text-slate-700">{record.task_name || '-'}</span>
                       </td>
                       <td className="px-4 py-3">
-                        <span className="text-sm font-bold text-slate-800">{record.total_qcs || '-'}</span>
-                      </td>
-                      <td className="px-4 py-3">
                         <span className={`inline-block px-3 py-1 rounded-lg text-sm font-bold ${getQCScoreColorClass(record.avg_qc_score)}`}>
                           {record.avg_qc_score !== null && record.avg_qc_score !== undefined ? `${record.avg_qc_score}%` : '-'}
                         </span>
@@ -341,11 +313,6 @@ const QAIndividualAuditReport = () => {
                         ) : (
                           <span className="text-slate-400 text-sm">-</span>
                         )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-block px-3 py-1 rounded-lg text-xs font-semibold uppercase ${getAuditStatusBadgeClass(record.status)}`}>
-                          {record.status || '-'}
-                        </span>
                       </td>
                       <td className="px-4 py-3">
                         <span className="text-sm text-slate-600">{record.error_notes || '-'}</span>

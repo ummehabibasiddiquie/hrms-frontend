@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Search, X, CheckSquare, Square } from 'lucide-react';
 
 /**
@@ -31,55 +32,74 @@ const MultiSelectWithCheckbox = ({
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [showTooltip, setShowTooltip] = useState(false);
+  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0, maxHeight: 320, openUp: false });
   const dropdownRef = useRef(null);
   const searchInputRef = useRef(null);
+  const buttonRef = useRef(null);
+  const containerRef = useRef(null);
 
   // Close dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (event) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setIsOpen(false);
-        setSearchTerm('');
-      }
-    };
-    
-    const handleScroll = (event) => {
-      if (isOpen) {
-        // Check if scroll is happening within the dropdown
-        const scrollingElement = event.target;
-        const isDropdownScroll = dropdownRef.current?.contains(scrollingElement);
-        
-        // Only close if scrolling outside the dropdown
-        if (!isDropdownScroll) {
-          setIsOpen(false);
-          setSearchTerm('');
-        }
-      }
-    };
-    
-    const handleResize = () => {
-      if (isOpen) {
+      if (containerRef.current && !containerRef.current.contains(event.target) &&
+          dropdownRef.current && !dropdownRef.current.contains(event.target)) {
         setIsOpen(false);
         setSearchTerm('');
       }
     };
     
     document.addEventListener('mousedown', handleClickOutside);
-    window.addEventListener('scroll', handleScroll, true);
-    window.addEventListener('resize', handleResize);
     
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
-      window.removeEventListener('scroll', handleScroll, true);
-      window.removeEventListener('resize', handleResize);
     };
   }, [isOpen]);
 
   // Focus search input when dropdown opens
   useEffect(() => {
     if (isOpen && searchInputRef.current) {
-      searchInputRef.current.focus();
+      searchInputRef.current.focus({ preventScroll: true });
     }
+  }, [isOpen]);
+
+  // Keep the menu attached to the field while the page or a parent panel scrolls.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const updatePosition = () => {
+      if (!buttonRef.current) return;
+      const rect = buttonRef.current.getBoundingClientRect();
+      const gap = 8;
+      const spaceBelow = window.innerHeight - rect.bottom - gap;
+      const spaceAbove = rect.top - gap;
+      const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(140, Math.min(320, openUp ? spaceAbove : spaceBelow));
+      const width = Math.max(rect.width, 250);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      setDropdownPosition({
+        top: openUp ? undefined : rect.bottom + gap,
+        bottom: openUp ? window.innerHeight - rect.top + gap : undefined,
+        left,
+        width: rect.width,
+        maxHeight,
+        openUp
+      });
+    };
+
+    const handleScroll = (event) => {
+      if (dropdownRef.current && event.target instanceof Node && dropdownRef.current.contains(event.target)) {
+        return;
+      }
+      updatePosition();
+    };
+
+    updatePosition();
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', updatePosition);
+    };
   }, [isOpen]);
 
   // Filter options based on search term
@@ -129,9 +149,10 @@ const MultiSelectWithCheckbox = ({
   };
 
   return (
-    <div className={`relative w-full ${className}`} ref={dropdownRef}>
+    <div className={`relative w-full ${className}`} ref={containerRef}>
       {/* Main Button */}
       <button
+        ref={buttonRef}
         type="button"
         onClick={(e) => {
           e.stopPropagation();
@@ -205,15 +226,18 @@ const MultiSelectWithCheckbox = ({
         </p>
       )}
 
-      {/* Dropdown Menu */}
-      {isOpen && !disabled && (
+      {/* Dropdown Menu - Rendered via Portal */}
+      {isOpen && !disabled && createPortal(
         <div 
-          className="fixed bg-white rounded-lg shadow-2xl border-2 border-blue-400 py-1 max-h-80 overflow-hidden flex flex-col min-w-[250px]"
+          ref={dropdownRef}
+          className="fixed bg-white rounded-lg shadow-2xl border-2 border-blue-400 py-1 overflow-y-auto flex flex-col min-w-[250px]"
           style={{
-            zIndex: 9999,
-            top: dropdownRef.current?.getBoundingClientRect().bottom + 8 + 'px',
-            left: dropdownRef.current?.getBoundingClientRect().left + 'px',
-            width: dropdownRef.current?.getBoundingClientRect().width + 'px'
+            zIndex: 99999,
+            top: dropdownPosition.openUp ? 'auto' : `${dropdownPosition.top}px`,
+            bottom: dropdownPosition.openUp ? `${dropdownPosition.bottom}px` : 'auto',
+            left: `${dropdownPosition.left}px`,
+            width: `${dropdownPosition.width}px`,
+            maxHeight: `${dropdownPosition.maxHeight}px`
           }}
         >
           {/* Search Input */}
@@ -254,7 +278,11 @@ const MultiSelectWithCheckbox = ({
           )}
 
           {/* Options List */}
-          <div className="overflow-y-auto max-h-60">
+          <div 
+            className="overflow-y-auto flex-1 min-h-0"
+            onWheel={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+          >
             {filteredOptions.length === 0 ? (
               <div className="px-4 py-3 text-sm text-slate-400 text-center">
                 No options found
@@ -294,7 +322,8 @@ const MultiSelectWithCheckbox = ({
               <span className="font-semibold">{options.length}</span> selected
             </div>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

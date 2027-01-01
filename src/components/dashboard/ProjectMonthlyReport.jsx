@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, Save, X, ChevronUp, ChevronDown, Search, Download, FileX } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, X, ChevronUp, ChevronDown, ChevronRight, Search, Download, FileX } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -8,9 +8,13 @@ import ErrorMessage from '../common/ErrorMessage';
 import * as XLSX from 'xlsx';
 import { MonthYearPicker } from '../common/CustomCalendar';
 import DeleteConfirmationModal from '../common/DeleteConfirmationModal';
+import { exportToCSV } from '../../utils/csvExport';
+import { getCurrentMonthYear, getDefaultRecentMonthYears } from '../../utils/rosterUtils';
 
 const ProjectMonthlyReport = () => {
-  const { user } = useAuth();
+  const { user, isTeamLeader, isReadOnly, isOperations } = useAuth();
+  // Team Leader and Operations: view only
+  const canMutate = !isTeamLeader && !isReadOnly && !isOperations;
   
   // State for projects dropdown
   const [projects, setProjects] = useState([]);
@@ -43,13 +47,9 @@ const ProjectMonthlyReport = () => {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [recordToDelete, setRecordToDelete] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
-
-  // Helper to get current month in format like FEB2026
-  function getCurrentMonthYear() {
-    const now = new Date();
-    const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-    return `${monthNames[now.getMonth()]}${now.getFullYear()}`;
-  }
+  const [expandedProjectKeys, setExpandedProjectKeys] = useState({});
+  const [projectTasks, setProjectTasks] = useState({});
+  const [loadingProjectTasks, setLoadingProjectTasks] = useState({});
 
   // Fetch projects from API
   useEffect(() => {
@@ -89,14 +89,17 @@ const ProjectMonthlyReport = () => {
     }
   }, [user?.user_id, projects.length]);
 
-  // Auto-expand current month on initial load
+  // Auto-expand newest default month (or the selected month)
   useEffect(() => {
     const currentMonth = getCurrentMonthYear();
+    const defaultMonths = getDefaultRecentMonthYears(reportData.map((r) => r.month_year));
+    const newest = selectedMonthFilter !== 'all' ? selectedMonthFilter : defaultMonths[0];
     setExpandedMonths(prev => ({
       ...prev,
-      [currentMonth]: true
+      [newest]: true,
+      ...(selectedMonthFilter === 'all' ? { [currentMonth]: true } : {})
     }));
-  }, [projects, reportData]);
+  }, [projects, reportData, selectedMonthFilter]);
 
   // Auto-expand when a specific month is selected in filter
   useEffect(() => {
@@ -134,7 +137,14 @@ const ProjectMonthlyReport = () => {
           achieved_monthly_target: parseFloat(record.achieved_hours) || 0,
           pending_monthly_target: parseFloat(record.pending_hours) || 0,
           tenure_achieved_hours: parseFloat(record.tenure_achieved_hours) || 0,
-          tenure_pending_hours: parseFloat(record.tenure_pending_hours) || 0
+          tenure_pending_hours: parseFloat(record.tenure_pending_hours) || 0,
+          tasks: Array.isArray(record.tasks)
+            ? record.tasks.map((t) => ({
+                task_id: t.task_id,
+                task_name: t.task_name,
+                achieved_hours: parseFloat(t.achieved_hours) || 0,
+              }))
+            : undefined,
         }));
         setReportData(mappedData);
       } else {
@@ -151,8 +161,123 @@ const ProjectMonthlyReport = () => {
     }
   };
 
+  const projectRowKey = (projectId, monthYear) => `${projectId}-${monthYear}`;
+
+  const toggleProjectTasks = async (event, record, monthYear) => {
+    event?.stopPropagation?.();
+    const projectId = record.project_id;
+    const key = projectRowKey(projectId, monthYear);
+    const opening = !expandedProjectKeys[key];
+    setExpandedProjectKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+    if (!opening) return;
+
+    const cached = projectTasks[key];
+    const staleZeroCache =
+      Array.isArray(cached) &&
+      cached.length > 0 &&
+      cached.every((t) => Number(t.achieved_hours) === 0) &&
+      Number(record.achieved_monthly_target) > 0;
+    if (cached && !staleZeroCache) return;
+
+    const attached = Array.isArray(record.tasks) ? record.tasks : null;
+    const attachedHasHours = !!attached?.some((t) => Number(t.achieved_hours) > 0);
+    if (attached?.length && (attachedHasHours || Number(record.achieved_monthly_target) === 0)) {
+      setProjectTasks((prev) => ({ ...prev, [key]: attached }));
+      return;
+    }
+
+    try {
+      setLoadingProjectTasks((prev) => ({ ...prev, [key]: true }));
+      const response = await api.post('/task/list', { project_id: projectId });
+      const rows = Array.isArray(response.data?.data) ? response.data.data : [];
+      const named = rows.filter((t) => Number(t.project_id) === Number(projectId));
+      const hourResults = await Promise.all(
+        named.map((t) =>
+          api.post('/project_monthly_tracker/list', {
+            project_id: projectId,
+            month_year: monthYear,
+            task_id: t.task_id,
+            limit: 1,
+          })
+        )
+      );
+      const tasks = named.map((t, i) => ({
+        task_id: t.task_id,
+        task_name: t.task_name,
+        achieved_hours: parseFloat(hourResults[i]?.data?.data?.rows?.[0]?.achieved_hours) || 0,
+      }));
+      setProjectTasks((prev) => ({ ...prev, [key]: tasks }));
+    } catch (err) {
+      console.error('Error fetching project tasks:', err);
+      toast.error('Failed to load tasks');
+      setProjectTasks((prev) => ({ ...prev, [key]: attached || [] }));
+    } finally {
+      setLoadingProjectTasks((prev) => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const renderProjectName = (record, monthYear) => {
+    const key = projectRowKey(record.project_id, monthYear);
+    const open = !!expandedProjectKeys[key];
+    return (
+      <button
+        type="button"
+        onClick={(e) => toggleProjectTasks(e, record, monthYear)}
+        className="inline-flex items-center gap-2 text-left font-medium text-slate-800 hover:text-blue-700"
+        title={open ? 'Hide tasks' : 'Show tasks'}
+      >
+        {open ? (
+          <ChevronDown className="w-4 h-4 shrink-0 text-slate-500" />
+        ) : (
+          <ChevronRight className="w-4 h-4 shrink-0 text-slate-500" />
+        )}
+        <span>{record.project_name}</span>
+      </button>
+    );
+  };
+
+  const renderTaskDropdown = (record, monthYear) => {
+    const key = projectRowKey(record.project_id, monthYear);
+    if (!expandedProjectKeys[key]) return null;
+    const tasks = projectTasks[key] || [];
+    const loadingTasks = !!loadingProjectTasks[key];
+    return (
+      <tr key={`${key}-tasks`} className="bg-slate-50">
+        <td colSpan={5} className="px-6 py-3 border border-slate-300">
+          {loadingTasks ? (
+            <p className="text-sm text-slate-500 pl-6">Loading tasks…</p>
+          ) : tasks.length === 0 ? (
+            <p className="text-sm text-slate-500 pl-6">No tasks for this project</p>
+          ) : (
+            <div className="pl-6">
+              <table className="min-w-[320px]">
+                <thead>
+                  <tr className="text-xs uppercase tracking-wider text-slate-500">
+                    <th className="py-1 pr-8 text-left font-semibold">Task</th>
+                    <th className="py-1 text-center font-semibold">Achieved Target</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tasks.map((task) => (
+                    <tr key={task.task_id} className="text-sm text-slate-700">
+                      <td className="py-1 pr-8">{task.task_name}</td>
+                      <td className="py-1 text-center font-semibold">
+                        {Number(task.achieved_hours || 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </td>
+      </tr>
+    );
+  };
+
   // Handle add mode - when clicking Add icon for a new project
   const handleAddClick = (project, monthYear) => {
+    if (!canMutate) return;
     setAddingProjectId(project.project_id);
     setAddingMonthYear(monthYear);
     setAddData({
@@ -171,6 +296,7 @@ const ProjectMonthlyReport = () => {
 
   // Handle add save
   const handleAddSave = async () => {
+    if (!canMutate) return;
     if (!addData.monthly_target || addData.monthly_target === '') {
       toast.error('Please enter monthly target');
       return;
@@ -194,7 +320,8 @@ const ProjectMonthlyReport = () => {
       const payload = {
         project_id: Number(addData.project_id),
         month_year: addData.month_year,
-        monthly_target: String(addData.monthly_target)
+        monthly_target: String(addData.monthly_target),
+        logged_in_user_id: user?.user_id
       };
       
       const response = await api.post('/project_monthly_tracker/add', payload);
@@ -232,6 +359,7 @@ const ProjectMonthlyReport = () => {
 
   // Handle edit click
   const handleEditClick = (record) => {
+    if (!canMutate) return;
     setEditingId(record.id);
     setEditData({
       project_id: record.project_id,
@@ -244,11 +372,13 @@ const ProjectMonthlyReport = () => {
 
   // Handle edit save
   const handleEditSave = async (id) => {
+    if (!canMutate) return;
     try {
       const payload = {
         project_monthly_tracker_id: id,
         month_year: editData.month_year,
-        monthly_target: String(editData.monthly_target)
+        monthly_target: String(editData.monthly_target),
+        logged_in_user_id: user?.user_id
       };
       
       const response = await api.post('/project_monthly_tracker/update', payload);
@@ -274,17 +404,19 @@ const ProjectMonthlyReport = () => {
 
   // Handle delete
   const handleDeleteClick = (record) => {
+    if (!canMutate) return;
     setRecordToDelete(record);
     setDeleteModalOpen(true);
   };
 
   const handleDeleteConfirm = async () => {
-    if (!recordToDelete) return;
+    if (!recordToDelete || !canMutate) return;
 
     setIsDeleting(true);
     try {
       const payload = {
-        project_monthly_tracker_id: recordToDelete.id
+        project_monthly_tracker_id: recordToDelete.id,
+        logged_in_user_id: user?.user_id
       };
       
       const response = await api.post('/project_monthly_tracker/delete', payload);
@@ -321,41 +453,33 @@ const ProjectMonthlyReport = () => {
     return <LoadingSpinner />;
   }
 
-  // Create merged data: all projects with their report data for each month
+  // Create merged data: all projects with their report data for each visible month
   const getTableDataByMonth = () => {
-    // Get all unique months from reportData
-    const monthsFromData = [...new Set(reportData.map(r => r.month_year))];
-    const currentMonth = getCurrentMonthYear();
-    
-    // Include current month if not in data
-    const allMonths = monthsFromData.includes(currentMonth) 
-      ? monthsFromData 
-      : [...monthsFromData, currentMonth];
-    
+    const defaultMonths = getDefaultRecentMonthYears(reportData.map((r) => r.month_year));
+    const visibleMonths = selectedMonthFilter !== 'all'
+      ? [selectedMonthFilter]
+      : defaultMonths;
+
     const result = {};
-    
-    // For each month, create entries for all projects
-    allMonths.forEach(monthYear => {
-      result[monthYear] = projects.map(project => {
-        // Check if this specific project has data for this specific month
+
+    visibleMonths.forEach((monthYear) => {
+      result[monthYear] = projects.map((project) => {
         const existingReport = reportData.find(
-          r => r.project_id === project.project_id && r.month_year === monthYear
+          (r) => r.project_id === project.project_id && r.month_year === monthYear
         );
-        
+
         if (existingReport) {
           return existingReport;
-        } else {
-          // No data for this project-month combination
-          return {
-            project_id: project.project_id,
-            project_name: project.project_name,
-            month_year: monthYear,
-            isNew: true
-          };
         }
+        return {
+          project_id: project.project_id,
+          project_name: project.project_name,
+          month_year: monthYear,
+          isNew: true
+        };
       });
     });
-    
+
     return result;
   };
 
@@ -365,6 +489,44 @@ const ProjectMonthlyReport = () => {
       ...prev,
       [monthYear]: !prev[monthYear]
     }));
+  };
+
+  // Export to CSV function
+  const exportToCSV = (data, filename) => {
+    if (!data || data.length === 0) {
+      toast.error('No data to export');
+      return;
+    }
+
+    // Get headers from first object
+    const headers = Object.keys(data[0]);
+
+    // Convert data to CSV string
+    const csvContent = [
+      headers.join(','), // Header row
+      ...data.map(row => 
+        headers.map(header => {
+          const value = row[header];
+          // Escape commas and quotes in values
+          const stringValue = String(value || '');
+          if (stringValue.includes(',') || stringValue.includes('"')) {
+            return `"${stringValue.replace(/"/g, '""')}"`;
+          }
+          return stringValue;
+        }).join(',')
+      )
+    ].join('\n');
+
+    // Create and download CSV file
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.setAttribute('href', url);
+    link.setAttribute('download', filename);
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   // Export to Excel function for a specific month
@@ -427,34 +589,10 @@ const ProjectMonthlyReport = () => {
   };
 
   const groupedData = getTableDataByMonth();
-  
-  // Sort months in reverse chronological order (most recent first)
-  const allMonthYears = Object.keys(groupedData).sort((a, b) => {
-    // Parse month and year from format like "FEB2026"
-    const parseMonthYear = (str) => {
-      const monthMap = {
-        'JAN': 1, 'FEB': 2, 'MAR': 3, 'APR': 4, 'MAY': 5, 'JUN': 6,
-        'JUL': 7, 'AUG': 8, 'SEP': 9, 'OCT': 10, 'NOV': 11, 'DEC': 12
-      };
-      const month = str.substring(0, 3);
-      const year = parseInt(str.substring(3));
-      return { year, month: monthMap[month] };
-    };
-    
-    const dateA = parseMonthYear(a);
-    const dateB = parseMonthYear(b);
-    
-    // Sort by year descending, then by month descending
-    if (dateB.year !== dateA.year) {
-      return dateB.year - dateA.year;
-    }
-    return dateB.month - dateA.month;
-  });
-  
-  // Filter months based on selected filter
-  const monthYears = selectedMonthFilter === 'all' 
-    ? allMonthYears 
-    : allMonthYears.filter(month => month === selectedMonthFilter);
+  const defaultMonths = getDefaultRecentMonthYears(reportData.map((r) => r.month_year));
+  const monthYears = selectedMonthFilter === 'all'
+    ? defaultMonths
+    : [selectedMonthFilter];
 
   return (
     <div className="space-y-6">
@@ -511,7 +649,7 @@ const ProjectMonthlyReport = () => {
         <div className="space-y-4">
           {monthYears.map((monthYear) => {
             const isExpanded = expandedMonths[monthYear];
-            const monthData = groupedData[monthYear];
+            const monthData = groupedData[monthYear] || [];
             const filteredMonthData = monthData.filter(record => 
               record.project_name.toLowerCase().includes(searchTerm.toLowerCase())
             );
@@ -592,19 +730,22 @@ const ProjectMonthlyReport = () => {
                             <th className="px-6 py-4 text-center text-xs font-bold uppercase tracking-wider border border-blue-500">
                               Monthly Pending Target
                             </th>
+                            {canMutate && (
                             <th className="px-6 py-4 text-center text-xs font-bold uppercase tracking-wider border border-blue-500">
                               Actions
                             </th>
+                            )}
                           </tr>
                         </thead>
                         <tbody className="bg-white divide-y divide-slate-100">
                           {filteredMonthData.map((record) => (
-                  <tr key={`${record.project_id}-${monthYear}`} className="transition-all duration-200">
-                    {record.isNew && addingProjectId === record.project_id && addingMonthYear === monthYear ? (
+                  <React.Fragment key={`${record.project_id}-${monthYear}`}>
+                  <tr className="transition-all duration-200">
+                    {record.isNew && canMutate && addingProjectId === record.project_id && addingMonthYear === monthYear ? (
                       // Add Mode - for new records
                       <>
                         <td className="px-6 py-4 text-slate-800 font-medium border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
-                          {record.project_name}
+                          {renderProjectName(record, monthYear)}
                         </td>
                         <td className="px-6 py-4 border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           <input
@@ -641,11 +782,11 @@ const ProjectMonthlyReport = () => {
                           </div>
                         </td>
                       </>
-                    ) : !record.isNew && editingId === record.id ? (
+                    ) : !record.isNew && canMutate && editingId === record.id ? (
                       // Edit Mode - Only Monthly Target is editable
                       <>
                         <td className="px-6 py-4 text-slate-800 font-medium border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
-                          {record.project_name}
+                          {renderProjectName(record, monthYear)}
                         </td>
                         <td className="px-6 py-4 border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           <input
@@ -682,10 +823,10 @@ const ProjectMonthlyReport = () => {
                         </td>
                       </>
                     ) : record.isNew ? (
-                      // View Mode for New Records - Show ADD icon
+                      // View Mode for New Records - Show ADD icon (managers only)
                       <>
                         <td className="px-6 py-4 text-slate-800 font-medium border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
-                          {record.project_name}
+                          {renderProjectName(record, monthYear)}
                         </td>
                         <td className="px-6 py-4 text-center text-slate-400 italic border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           Not set
@@ -696,6 +837,7 @@ const ProjectMonthlyReport = () => {
                         <td className="px-6 py-4 text-center text-slate-400 bg-slate-50 border border-slate-300">
                           -
                         </td>
+                        {canMutate && (
                         <td className="px-6 py-4 border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           <div className="flex items-center justify-center">
                             <button
@@ -707,12 +849,13 @@ const ProjectMonthlyReport = () => {
                             </button>
                           </div>
                         </td>
+                        )}
                       </>
                     ) : (
-                      // View Mode for Existing Records - Show EDIT/DELETE icons
+                      // View Mode for Existing Records - Show EDIT/DELETE icons (managers only)
                       <>
                         <td className="px-6 py-4 text-slate-800 font-medium border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
-                          {record.project_name}
+                          {renderProjectName(record, monthYear)}
                         </td>
                         <td className="px-6 py-4 text-center text-slate-800 font-semibold border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           {Number(record.monthly_target).toFixed(2)}
@@ -723,6 +866,7 @@ const ProjectMonthlyReport = () => {
                         <td className="px-6 py-4 text-center text-slate-700 font-semibold bg-white border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           {Number(record.pending_monthly_target || 0).toFixed(2)}
                         </td>
+                        {canMutate && (
                         <td className="px-6 py-4 border border-slate-300 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50">
                           <div className="flex items-center justify-center gap-2">
                             <button
@@ -741,9 +885,12 @@ const ProjectMonthlyReport = () => {
                             </button>
                           </div>
                         </td>
+                        )}
                       </>
                     )}
                   </tr>
+                  {renderTaskDropdown(record, monthYear)}
+                  </React.Fragment>
                 ))}
                 {/* Totals Row - Only show if there's actual data */}
                 {filteredMonthData.some(r => !r.isNew) && (
@@ -769,12 +916,12 @@ const ProjectMonthlyReport = () => {
                         .reduce((sum, r) => sum + (Number(r.pending_monthly_target) || 0), 0)
                         .toFixed(2)}
                     </td>
-                    <td className="px-6 py-4 border border-slate-300"></td>
+                    {canMutate && <td className="px-6 py-4 border border-slate-300"></td>}
                   </tr>
                 )}
                 {filteredMonthData.length === 0 && (
                   <tr>
-                    <td colSpan="4" className="px-6 py-12 text-center">
+                    <td colSpan={canMutate ? 5 : 4} className="px-6 py-12 text-center">
                       <div className="flex flex-col items-center gap-3">
                         <FileX className="w-16 h-16 text-slate-300" />
                         <div>

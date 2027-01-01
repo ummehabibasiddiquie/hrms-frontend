@@ -11,6 +11,42 @@ import React, { useRef, useState, useEffect } from "react";
 import { UserPlus, X, Upload, XCircle, User, Eye, EyeOff, ChevronDown, Users } from "lucide-react";
 import SearchableSelect from "../../../common/SearchableSelect";
 import MultiSelectWithCheckbox from "../../../common/MultiSelectWithCheckbox";
+import { SingleDatePicker } from "../../../common/CustomCalendar";
+import { todayISTISO } from "../../../../utils/dateTimeIST";
+import { useAuth } from "../../../../context/AuthContext";
+import { fetchBiometricMappingOptions } from "../../../../services/biometricService";
+import { SHIFT_OPTIONS } from "../../../../utils/shiftOptions";
+
+/** Show joining date as dd/mm/yyyy. Accepts YYYY-MM-DD from the API. */
+export function joiningDateToDisplay(value) {
+     if (!value) return "";
+     const s = String(value).trim();
+     const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+     if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+     return s;
+}
+
+/** Convert dd/mm/yyyy (or YYYY-MM-DD) to YYYY-MM-DD for the API. */
+export function joiningDateToIso(value) {
+     if (!value) return "";
+     const s = String(value).trim();
+     const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+     if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+     const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+     if (!dmy) return "";
+     const day = dmy[1].padStart(2, "0");
+     const month = dmy[2].padStart(2, "0");
+     const year = dmy[3];
+     const dt = new Date(Number(year), Number(month) - 1, Number(day));
+     if (
+          dt.getFullYear() !== Number(year) ||
+          dt.getMonth() !== Number(month) - 1 ||
+          dt.getDate() !== Number(day)
+     ) {
+          return "";
+     }
+     return `${year}-${month}-${day}`;
+}
 
 const AddUserFormModal = ({
      newUser,
@@ -21,6 +57,7 @@ const AddUserFormModal = ({
      designations = [],
      projectManagers = [],
      assistantManagers = [],
+     teamLeaders = [],
      qas = [],
      teams = [],
      isDropdownLoading,
@@ -44,70 +81,112 @@ const AddUserFormModal = ({
      const [submitAttempted, setSubmitAttempted] = useState(false);
      // Track password visibility
      const [showPassword, setShowPassword] = useState(false);
+     const { user: authUser } = useAuth();
+     const roleId = Number(authUser?.role_id || authUser?.user_role_id || 0);
+     const roleName = String(authUser?.role_name || authUser?.user_role || authUser?.role || "").toLowerCase();
+     const canMapBiometric =
+          roleId === 1 ||
+          roleId === 2 ||
+          roleName === "admin" ||
+          roleName === "super admin" ||
+          roleName === "hr" ||
+          roleName.includes(" hr");
+     const [biometricOptions, setBiometricOptions] = useState([]);
 
      /**
       * Role-based field visibility configuration
-      * Role IDs: 1=Super Admin, 2=Admin, 3=Project Manager, 4=Assistant Manager, 5=QA, 6=Agent
+      * Role IDs: 1=Super Admin, 2=Admin, 3=Project Manager, 4=Assistant Manager,
+      * 5=QA, 6=Agent, 7=Assistant Team Leader
       */
      const getFieldVisibility = (selectedRoleId) => {
           const roleId = Number(selectedRoleId);
-          
-          // Agent (role_id = 6): Show tenure field
-          if (roleId === 6) {
-               return {
-                    projectManager: { visible: true, required: true },
-                    assistantManager: { visible: true, required: true },
-                    qualityAnalyst: { visible: true, required: true },
-                    tenure: { visible: true, required: true },
-               };
-          }
-          
-          // Default: hide tenure field (Super Admin, Admin)
+          const hidden = { visible: false, required: false };
+          const optional = { visible: true, required: false };
+          const required = { visible: true, required: true };
+
+          // Super Admin (1) and Admin (2): no reporting line or team
           if (!roleId || roleId === 1 || roleId === 2) {
                return {
-                    projectManager: { visible: true, required: true },
-                    assistantManager: { visible: true, required: true },
-                    qualityAnalyst: { visible: true, required: true },
-                    tenure: { visible: false, required: false },
+                    projectManager: hidden,
+                    assistantManager: hidden,
+                    teamLeader: hidden,
+                    qualityAnalyst: hidden,
+                    team: hidden,
+                    tenure: hidden,
+                    joiningDate: optional,
                };
           }
-          
-          // QA Agent (role_id = 5): Hide qualityAnalyst and tenure fields
-          if (roleId === 5) {
+
+          if (roleId === 3 || roleId === 8) {
                return {
-                    projectManager: { visible: true, required: true },
-                    assistantManager: { visible: true, required: true },
-                    qualityAnalyst: { visible: false, required: false },
-                    tenure: { visible: false, required: false },
+                    projectManager: hidden,
+                    assistantManager: hidden,
+                    teamLeader: hidden,
+                    qualityAnalyst: hidden,
+                    team: optional,
+                    tenure: hidden,
+                    joiningDate: optional,
                };
           }
-          
-          // Assistant Manager (role_id = 4): Hide assistantManager, qualityAnalyst and tenure fields
+
+          // Assistant Manager (4)
           if (roleId === 4) {
                return {
-                    projectManager: { visible: true, required: true },
-                    assistantManager: { visible: false, required: false },
-                    qualityAnalyst: { visible: false, required: false },
-                    tenure: { visible: false, required: false },
+                    projectManager: optional,
+                    assistantManager: hidden,
+                    teamLeader: hidden,
+                    qualityAnalyst: hidden,
+                    team: required,
+                    tenure: hidden,
+                    joiningDate: optional,
                };
           }
-          
-          // Project Manager (role_id = 3): Hide all three fields and tenure
-          if (roleId === 3) {
+
+          // Assistant Team Leader (7): optional PM and AM (not required)
+          if (roleId === 7) {
                return {
-                    projectManager: { visible: false, required: false },
-                    assistantManager: { visible: false, required: false },
-                    qualityAnalyst: { visible: false, required: false },
-                    tenure: { visible: false, required: false },
+                    projectManager: optional,
+                    assistantManager: optional,
+                    teamLeader: hidden,
+                    qualityAnalyst: hidden,
+                    team: required,
+                    tenure: hidden,
+                    joiningDate: optional,
                };
           }
-          
-          // Fallback: hide tenure field
+
+          if (roleId === 5) {
+               return {
+                    projectManager: optional,
+                    assistantManager: optional,
+                    teamLeader: optional,
+                    qualityAnalyst: hidden,
+                    team: required,
+                    tenure: required,
+                    joiningDate: required,
+               };
+          }
+
+          if (roleId === 6) {
+               return {
+                    projectManager: optional,
+                    assistantManager: optional,
+                    teamLeader: optional,
+                    qualityAnalyst: required,
+                    team: required,
+                    tenure: required,
+                    joiningDate: required,
+               };
+          }
+
           return {
-               projectManager: { visible: true, required: true },
-               assistantManager: { visible: true, required: true },
-               qualityAnalyst: { visible: true, required: true },
-               tenure: { visible: false, required: false },
+               projectManager: optional,
+               assistantManager: optional,
+               teamLeader: optional,
+               qualityAnalyst: required,
+               team: required,
+               tenure: hidden,
+               joiningDate: optional,
           };
      };
 
@@ -223,6 +302,33 @@ const AddUserFormModal = ({
           return "";
      };
 
+     const validateJoiningDate = (value) => {
+          if (!value || !String(value).trim()) {
+               return "Please enter Tracker Joining Date";
+          }
+          const iso = joiningDateToIso(value);
+          if (!iso) {
+               return "Use a valid date (today or a past date)";
+          }
+          const today = todayISTISO();
+          if (today && iso > today) {
+               return "Tracker Joining Date cannot be a future date";
+          }
+          return "";
+     };
+
+     const validateCompanyJoiningDate = (value) => {
+          if (!value || !String(value).trim()) {
+               return "Please enter Company Joining Date";
+          }
+          if (!joiningDateToIso(value)) {
+               return "Use a valid date (past or future allowed)";
+          }
+          return "";
+     };
+
+     const companyJoiningRequired = Number(newUser.role) === 5 || Number(newUser.role) === 6;
+
      /**
       * Validate all fields at once
       */
@@ -278,6 +384,13 @@ const AddUserFormModal = ({
                }
           }
 
+          // Validate teamLeaders (array - only if visible and required for this role)
+          if (visibility.teamLeader?.visible && visibility.teamLeader.required) {
+               if (!newUser.teamLeaders || newUser.teamLeaders.length === 0) {
+                    errors.teamLeaders = "Please select at least one Assistant Team Leader";
+               }
+          }
+
           // Validate qualityAnalysts (array - only if visible and required for this role)
           if (visibility.qualityAnalyst.visible && visibility.qualityAnalyst.required) {
                if (!newUser.qualityAnalysts || newUser.qualityAnalysts.length === 0) {
@@ -285,14 +398,25 @@ const AddUserFormModal = ({
                }
           }
 
-          // Validate team
-          const teamError = validateDropdown(newUser.team, "Team");
-          if (teamError) errors.team = teamError;
+          if (visibility.team?.visible && visibility.team.required) {
+               const teamError = validateDropdown(newUser.team, "Team");
+               if (teamError) errors.team = teamError;
+          }
 
           // Validate tenure (only if visible and required for this role)
           if (visibility.tenure && visibility.tenure.visible && visibility.tenure.required) {
                const tenureError = validateTenure(newUser.tenure || "");
                if (tenureError) errors.tenure = tenureError;
+          }
+
+          if (visibility.joiningDate && visibility.joiningDate.visible && visibility.joiningDate.required) {
+               const joiningError = validateJoiningDate(newUser.joining_date || "");
+               if (joiningError) errors.joining_date = joiningError;
+          }
+
+          if (Number(newUser.role) === 5 || Number(newUser.role) === 6) {
+               const companyJoiningError = validateCompanyJoiningDate(newUser.company_joining_date || "");
+               if (companyJoiningError) errors.company_joining_date = companyJoiningError;
           }
 
           return errors;
@@ -302,7 +426,22 @@ const AddUserFormModal = ({
       * Handle field change with live validation
       */
      const handleFieldChange = (fieldName, value, validator) => {
-          setNewUser({ ...newUser, [fieldName]: value });
+          if (fieldName === "role") {
+               const vis = getFieldVisibility(value);
+               const next = { ...newUser, role: value };
+               if (!vis.projectManager.visible) next.projectManagers = [];
+               if (!vis.assistantManager.visible) next.assistantManagers = [];
+               if (!vis.teamLeader?.visible) next.teamLeaders = [];
+               if (!vis.qualityAnalyst.visible) next.qualityAnalysts = [];
+               if (!vis.team?.visible) next.team = "";
+               if (!vis.tenure?.visible) next.tenure = "";
+               if (vis.joiningDate?.visible && !String(next.joining_date || "").trim()) {
+                    next.joining_date = todayISTISO();
+               }
+               setNewUser(next);
+          } else {
+               setNewUser({ ...newUser, [fieldName]: value });
+          }
           
           // Run live validation only if submit was attempted and validator is a function
           if (submitAttempted && typeof validator === "function") {
@@ -390,6 +529,28 @@ const AddUserFormModal = ({
                }));
           }
      }, [isEditMode]);
+
+     useEffect(() => {
+          if (!canMapBiometric) {
+               setBiometricOptions([]);
+               return undefined;
+          }
+          let cancelled = false;
+          const loadOptions = async () => {
+               try {
+                    const data = await fetchBiometricMappingOptions(isEditMode ? (newUser.user_id || newUser.id) : undefined);
+                    if (!cancelled) {
+                         setBiometricOptions(Array.isArray(data?.options) ? data.options : []);
+                    }
+               } catch {
+                    if (!cancelled) setBiometricOptions([]);
+               }
+          };
+          loadOptions();
+          return () => {
+               cancelled = true;
+          };
+     }, [canMapBiometric, isEditMode, newUser.user_id, newUser.id]);
 
      // Map string values to dropdown IDs for correct selection in edit mode only
      useEffect(() => {
@@ -491,6 +652,8 @@ const AddUserFormModal = ({
                     {/* Form Body - Scrollable Area */}
                     <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-white">
                          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                              <input type="text" name="fake_username" autoComplete="username" tabIndex={-1} aria-hidden="true" className="hidden" />
+                              <input type="password" name="fake_password" autoComplete="current-password" tabIndex={-1} aria-hidden="true" className="hidden" />
                               
                               {/* Full Name Input */}
                               <div>
@@ -499,6 +662,8 @@ const AddUserFormModal = ({
                                    </label>
                                    <input
                                         type="text"
+                                        name="hrms_new_user_name"
+                                        autoComplete="off"
                                         className={`block w-full px-3 py-3 text-sm bg-gray-50 border ${hasError("name") ? 'border-red-500' : 'border-gray-200'} rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500`}
                                         placeholder="John Doe"
                                         value={newUser.name || ""}
@@ -517,7 +682,10 @@ const AddUserFormModal = ({
                                         Email Address <span className="text-red-600">*</span>
                                    </label>
                                    <input
-                                        type="email"
+                                        type="text"
+                                        inputMode="email"
+                                        name="hrms_new_user_email"
+                                        autoComplete="off"
                                         className={`block w-full px-3 py-3 text-sm bg-gray-50 border ${hasError("email") ? 'border-red-500' : 'border-gray-200'} rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${isEditMode ? 'bg-gray-100 cursor-not-allowed' : ''}`}
                                         placeholder="user@company.com"
                                         value={newUser.email || ""}
@@ -549,6 +717,21 @@ const AddUserFormModal = ({
                                         error={hasError("role")}
                                         errorMessage={getErrorMessage("role")}
                                    />
+                              </div>
+
+                              <div>
+                                   <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        Shift
+                                   </label>
+                                   <SearchableSelect
+                                        value={newUser.shift_code || (Number(newUser.role) === 5 || Number(newUser.role_id) === 5 ? "QA" : "GENERAL")}
+                                        onChange={(val) => setNewUser({ ...newUser, shift_code: val || "GENERAL" })}
+                                        options={SHIFT_OPTIONS}
+                                        placeholder="Select shift"
+                                   />
+                                   <p className="mt-1 text-xs text-slate-500">
+                                        Default shift for this employee. Roster days can change it when the shift rotates.
+                                   </p>
                               </div>
 
                               {/* Phone Number Input - Numeric only validation */}
@@ -642,6 +825,29 @@ const AddUserFormModal = ({
                                    </div>
                               )}
 
+                              {/* Assistant Team Leader Selection - Conditionally visible - MULTI SELECT */}
+                              {fieldVisibility.teamLeader?.visible && (
+                                   <div>
+                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                             Assistant Team Leader {fieldVisibility.teamLeader.required && <span className="text-red-600">*</span>}
+                                        </label>
+                                        <MultiSelectWithCheckbox
+                                             value={newUser.teamLeaders || []}
+                                             onChange={(val) => {
+                                                  setNewUser({ ...newUser, teamLeaders: val });
+                                                  clearFieldError && clearFieldError("teamLeaders");
+                                             }}
+                                             options={teamLeaders.map(tl => ({ value: String(tl.user_id), label: tl.label }))}
+                                             icon={Users}
+                                             placeholder="Select Assistant Team Leaders"
+                                             disabled={isDropdownLoading}
+                                             error={hasError("teamLeaders")}
+                                             errorMessage={getErrorMessage("teamLeaders")}
+                                             maxDisplayCount={2}
+                                        />
+                                   </div>
+                              )}
+
                               {/* Quality Analyst Selection - Conditionally visible - MULTI SELECT */}
                               {fieldVisibility.qualityAnalyst.visible && (
                                    <div>
@@ -665,10 +871,10 @@ const AddUserFormModal = ({
                                    </div>
                               )}
 
-                              {/* Team Selection */}
+                              {fieldVisibility.team?.visible && (
                               <div>
                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
-                                        Team <span className="text-red-600">*</span>
+                                        Team {fieldVisibility.team.required && <span className="text-red-600">*</span>}
                                    </label>
                                    <SearchableSelect
                                         value={newUser.team ?? ""}
@@ -684,6 +890,7 @@ const AddUserFormModal = ({
                                         errorMessage={getErrorMessage("team")}
                                    />
                               </div>
+                              )}
                               {/* Password Input - Shown in both create and edit mode */}
                               <div>
                                    <label className="block text-sm font-semibold text-gray-700 mb-2">
@@ -692,6 +899,8 @@ const AddUserFormModal = ({
                                    <div className="relative">
                                         <input
                                              type={showPassword ? "text" : "password"}
+                                             name="hrms_new_user_password"
+                                             autoComplete="new-password"
                                              className={`block w-full px-3 py-3 pr-10 text-sm bg-gray-50 border ${hasError("password") ? 'border-red-500' : 'border-gray-200'} rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500`}
                                              placeholder={isEditMode ? "Leave blank to keep current password" : "Enter password.."}
                                              value={newUser.password || ""}
@@ -719,6 +928,53 @@ const AddUserFormModal = ({
 
 
 
+                              <div className="md:col-span-1">
+                                   <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        Company Joining Date {companyJoiningRequired && <span className="text-red-600">*</span>}
+                                   </label>
+                                   <SingleDatePicker
+                                        value={joiningDateToIso(newUser.company_joining_date) || newUser.company_joining_date}
+                                        onChange={(iso) => handleFieldChange(
+                                             "company_joining_date",
+                                             iso,
+                                             companyJoiningRequired ? validateCompanyJoiningDate : undefined
+                                        )}
+                                        placeholder="dd/mm/yyyy"
+                                        hasError={hasError("company_joining_date")}
+                                        allowFuture
+                                   />
+                                   <p className="mt-1 text-xs text-slate-500">
+                                        Company date of joining. Tenure updates use this date, not Tracker Joining Date.
+                                   </p>
+                                   {getErrorMessage("company_joining_date") && (
+                                        <p className="mt-1 text-xs text-red-600">{getErrorMessage("company_joining_date")}</p>
+                                   )}
+                              </div>
+
+                              {fieldVisibility.joiningDate && fieldVisibility.joiningDate.visible && (
+                                   <div className="md:col-span-1">
+                                        <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                             Tracker Joining Date {fieldVisibility.joiningDate.required && <span className="text-red-600">*</span>}
+                                        </label>
+                                        <SingleDatePicker
+                                             value={joiningDateToIso(newUser.joining_date) || newUser.joining_date}
+                                             onChange={(iso) => handleFieldChange(
+                                                  "joining_date",
+                                                  iso,
+                                                  fieldVisibility.joiningDate.required ? validateJoiningDate : undefined
+                                             )}
+                                             placeholder="dd/mm/yyyy"
+                                             hasError={hasError("joining_date")}
+                                        />
+                                        <p className="mt-1 text-xs text-slate-500">
+                                             Defaults to today. You can change it to a past date, not a future date.
+                                        </p>
+                                        {getErrorMessage("joining_date") && (
+                                             <p className="mt-1 text-xs text-red-600">{getErrorMessage("joining_date")}</p>
+                                        )}
+                                   </div>
+                              )}
+
                               {/* Tenure Field - Only for Agents */}
                               {fieldVisibility.tenure && fieldVisibility.tenure.visible && (
                                    <div className="md:col-span-1">
@@ -740,6 +996,46 @@ const AddUserFormModal = ({
                                              <p className="mt-1 text-xs text-red-600">{getErrorMessage("tenure")}</p>
                                         )}
                                    </div>
+                              )}
+
+                              {/* Biometric / COSEC UserID — admin/HR only */}
+                              {canMapBiometric && (
+                              <div className="md:col-span-1">
+                                   <label className="block text-sm font-semibold text-gray-700 mb-2">
+                                        COSEC user
+                                   </label>
+                                   {biometricOptions.length > 0 ? (
+                                        <SearchableSelect
+                                             value={newUser.biometric_user_id || ""}
+                                             onChange={(val) => setNewUser({ ...newUser, biometric_user_id: val || "" })}
+                                             options={[
+                                                  { value: "", label: "Not mapped" },
+                                                  ...biometricOptions.map((row) => ({
+                                                       value: String(row.biometric_user_id),
+                                                       label: row.full_name || "COSEC user",
+                                                  })),
+                                                  ...(newUser.biometric_user_id &&
+                                                  !biometricOptions.some((row) => String(row.biometric_user_id) === String(newUser.biometric_user_id))
+                                                       ? [{ value: String(newUser.biometric_user_id), label: "Mapped COSEC user" }]
+                                                       : []),
+                                             ]}
+                                             placeholder="Select COSEC user"
+                                             isClearable
+                                        />
+                                   ) : (
+                                        <input
+                                             type="text"
+                                             maxLength={50}
+                                             className="block w-full px-3 py-3 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                             placeholder="COSEC UserID"
+                                             value={newUser.biometric_user_id || ""}
+                                             onChange={(e) => setNewUser({ ...newUser, biometric_user_id: e.target.value })}
+                                        />
+                                   )}
+                                   <p className="mt-1 text-xs text-slate-500">
+                                        Links this employee to door punches. Leave blank if not mapped yet.
+                                   </p>
+                              </div>
                               )}
 
                               {/* Address - Optional field */}

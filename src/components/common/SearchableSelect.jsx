@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Check, Search, X } from 'lucide-react';
 
 /**
@@ -24,71 +25,92 @@ const SearchableSelect = ({
   disabled = false,
   isClearable = true,
   error = false,
-  errorMessage = ""
+  errorMessage = "",
+  truncate = true
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [showTooltip, setShowTooltip] = useState(false);
+  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0, maxHeight: 320, openUp: false });
   const dropdownRef = useRef(null);
   const searchInputRef = useRef(null);
+  const buttonRef = useRef(null);
+  const containerRef = useRef(null);
 
   // Close dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (event) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setIsOpen(false);
-        setSearchTerm('');
-      }
-    };
-    
-    const handleScroll = (event) => {
-      if (isOpen) {
-        // Check if scroll is happening within the dropdown
-        const scrollingElement = event.target;
-        const isDropdownScroll = dropdownRef.current?.contains(scrollingElement);
-        
-        // Only close if scrolling outside the dropdown
-        if (!isDropdownScroll) {
-          setIsOpen(false);
-          setSearchTerm('');
-        }
-      }
-    };
-    
-    const handleResize = () => {
-      if (isOpen) {
+      if (containerRef.current && !containerRef.current.contains(event.target) &&
+          dropdownRef.current && !dropdownRef.current.contains(event.target)) {
         setIsOpen(false);
         setSearchTerm('');
       }
     };
     
     document.addEventListener('mousedown', handleClickOutside);
-    window.addEventListener('scroll', handleScroll, true);
-    window.addEventListener('resize', handleResize);
     
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
-      window.removeEventListener('scroll', handleScroll, true);
-      window.removeEventListener('resize', handleResize);
     };
   }, [isOpen]);
 
   // Focus search input when dropdown opens
   useEffect(() => {
     if (isOpen && searchInputRef.current) {
-      searchInputRef.current.focus();
+      searchInputRef.current.focus({ preventScroll: true });
     }
+  }, [isOpen]);
+
+  // Keep the menu attached to the field while the page or a parent panel scrolls.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const updatePosition = () => {
+      if (!buttonRef.current) return;
+      const rect = buttonRef.current.getBoundingClientRect();
+      const gap = 8;
+      const spaceBelow = window.innerHeight - rect.bottom - gap;
+      const spaceAbove = rect.top - gap;
+      const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(140, Math.min(320, openUp ? spaceAbove : spaceBelow));
+      const width = Math.max(rect.width, 250);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      setDropdownPosition({
+        top: openUp ? undefined : rect.bottom + gap,
+        bottom: openUp ? window.innerHeight - rect.top + gap : undefined,
+        left,
+        width: rect.width,
+        maxHeight,
+        openUp
+      });
+    };
+
+    const handleScroll = (event) => {
+      if (dropdownRef.current && event.target instanceof Node && dropdownRef.current.contains(event.target)) {
+        return;
+      }
+      updatePosition();
+    };
+
+    updatePosition();
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', updatePosition);
+    };
   }, [isOpen]);
 
   // Filter options based on search term
   const filteredOptions = options.filter(opt => {
     if (!searchTerm) return true;
     const searchLower = searchTerm.toLowerCase();
-    return opt.label?.toLowerCase().includes(searchLower) || 
+    return opt.label?.toLowerCase().includes(searchLower) ||
+           opt.subtitle?.toLowerCase().includes(searchLower) ||
            opt.value?.toString().toLowerCase().includes(searchLower);
   });
 
-  const selectedOption = options.find(opt => opt.value === value);
+  const selectedOption = options.find(opt => String(opt.value ?? "") === String(value ?? ""));
 
   const handleSelect = (optionValue) => {
     onChange(optionValue);
@@ -105,14 +127,15 @@ const SearchableSelect = ({
   // Truncate display text to first 7 characters
   const getTruncatedText = (text) => {
     if (!text) return placeholder;
-    if (text.length <= 7) return text;
+    if (!truncate || text.length <= 7) return text;
     return text.substring(0, 7) + '...';
   };
 
   return (
-    <div className={`relative w-full ${className}`} ref={dropdownRef}>
+    <div className={`relative w-full ${className}`} ref={containerRef}>
       {/* Main Button */}
       <button
+        ref={buttonRef}
         type="button"
         onClick={(e) => {
           e.stopPropagation();
@@ -134,10 +157,17 @@ const SearchableSelect = ({
         `}
       >
         {Icon && <Icon className="w-4 h-4 text-blue-600 mr-2.5 shrink-0" />}
-        <span className={`text-sm font-medium flex-1 text-left ${
+        <span className={`text-sm font-medium flex-1 text-left min-w-0 ${
           selectedOption?.label ? 'text-slate-800' : 'text-slate-400'
         }`}>
-          {getTruncatedText(selectedOption?.label)}
+          <span className={`block ${truncate ? '' : 'break-all whitespace-normal'}`}>
+            {getTruncatedText(selectedOption?.label)}
+          </span>
+          {!truncate && selectedOption?.subtitle ? (
+            <span className="block text-xs font-normal text-slate-500 break-all whitespace-normal">
+              {selectedOption.subtitle}
+            </span>
+          ) : null}
         </span>
         {isClearable && value && !disabled && (
           <span
@@ -185,15 +215,18 @@ const SearchableSelect = ({
         </p>
       )}
 
-      {/* Dropdown Menu */}
-      {isOpen && !disabled && (
+      {/* Dropdown Menu - Rendered via Portal */}
+      {isOpen && !disabled && createPortal(
         <div 
-          className="fixed bg-white rounded-lg shadow-2xl border-2 border-blue-400 py-1 max-h-80 overflow-hidden flex flex-col min-w-[250px]"
+          ref={dropdownRef}
+          className="fixed bg-white rounded-lg shadow-2xl border-2 border-blue-400 py-1 overflow-y-auto flex flex-col min-w-[250px]"
           style={{
-            zIndex: 9999,
-            top: dropdownRef.current?.getBoundingClientRect().bottom + 8 + 'px',
-            left: dropdownRef.current?.getBoundingClientRect().left + 'px',
-            width: dropdownRef.current?.getBoundingClientRect().width + 'px'
+            zIndex: 99999,
+            top: dropdownPosition.openUp ? 'auto' : `${dropdownPosition.top}px`,
+            bottom: dropdownPosition.openUp ? `${dropdownPosition.bottom}px` : 'auto',
+            left: `${dropdownPosition.left}px`,
+            width: `${Math.max(dropdownPosition.width, truncate ? dropdownPosition.width : 280)}px`,
+            maxHeight: `${dropdownPosition.maxHeight}px`
           }}
         >
           {/* Search Input */}
@@ -213,7 +246,11 @@ const SearchableSelect = ({
           </div>
 
           {/* Options List */}
-          <div className="overflow-y-auto max-h-60">
+          <div 
+            className="overflow-y-auto flex-1 min-h-0"
+            onWheel={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+          >
             {filteredOptions.length === 0 ? (
               <div className="px-4 py-3 text-sm text-slate-400 text-center">
                 No options found
@@ -231,11 +268,18 @@ const SearchableSelect = ({
                     className={`
                       w-full px-4 py-2.5 text-left text-sm flex items-center justify-between
                       transition-all hover:bg-blue-50 hover:text-blue-700
-                      ${value === option.value ? 'bg-blue-50 text-blue-700 font-semibold border-l-4 border-blue-600' : 'text-slate-700 font-medium'}
+                      ${String(value ?? "") === String(option.value ?? "") ? 'bg-blue-50 text-blue-700 font-semibold border-l-4 border-blue-600' : 'text-slate-700 font-medium'}
                     `}
                   >
-                    <span>{option.label}</span>
-                    {value === option.value && (
+                    <span className="min-w-0 flex-1 text-left">
+                      <span className="block break-all whitespace-normal">{option.label}</span>
+                      {option.subtitle ? (
+                        <span className="block text-xs font-normal text-slate-500 break-all whitespace-normal">
+                          {option.subtitle}
+                        </span>
+                      ) : null}
+                    </span>
+                    {String(value ?? "") === String(option.value ?? "") && (
                       <Check className="w-4 h-4 text-blue-600" />
                     )}
                   </button>
@@ -244,7 +288,7 @@ const SearchableSelect = ({
             )}
           </div>
         </div>
-      )}
+      , document.body)}
     </div>
   );
 };

@@ -14,16 +14,21 @@ import api from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import { useDeviceInfo } from "../../hooks/useDeviceInfo";
 import { log, logError } from "../../config/environment";
-import { getFriendlyErrorMessage } from '../../utils/errorMessages';
+import { getFriendlyErrorMessage, showApiError } from '../../utils/errorMessages';
 import ErrorMessage from '../common/ErrorMessage';
 import AppLayout from "../../layouts/AppLayout";
 import QATabsNavigation from "./QATabsNavigation";
 import BillableReport from "../common/BillableReport";
 import QABillableReport from "../dashboard/QABillableReport";
+import KraReport from "../dashboard/KraReport";
 import QAFilterBar from "./QAFilterBar";
 import QAIndividualAuditReport from "./QAIndividualAuditReport";
 import QAAgentQCFormReport from "../dashboard/QAAgentQCFormReport";
 import QAAgentReworkCorrectionReview from "../dashboard/QAAgentReworkCorrectionReview";
+import QAHoursTracker from "./QAHoursTracker";
+import { useRoutedDashboardTab } from "../../hooks/useRoutedDashboardTab";
+import { formatISTDateTimeParts } from "../../utils/dateTimeIST";
+
 
 const QAAgentDashboard = ({ embedded = false }) => {
   // StatCard component for dashboard stats
@@ -91,7 +96,7 @@ const QAAgentDashboard = ({ embedded = false }) => {
   });
   const [pendingFiles, setPendingFiles] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useRoutedDashboardTab('overview');
   // Set default date range to today's date
   const todayStr = new Date().toISOString().slice(0, 10);
   const [dateRange, setDateRange] = useState({
@@ -108,43 +113,8 @@ const QAAgentDashboard = ({ embedded = false }) => {
     return BACKEND_BASE_URL + filePath;
   };
 
-  // Format date/time to display format: 3/Feb/2026 and 1:05 PM (UTC)
-  const formatDateTime = (dateTimeStr) => {
-    if (!dateTimeStr) return { date: '-', time: '-' };
-    
-    try {
-      // Parse the date string - handle various formats
-      let dateObj = new Date(dateTimeStr);
-      
-      // If invalid date, try to extract date portion
-      if (isNaN(dateObj.getTime())) {
-        const dateMatch = dateTimeStr.match(/(\d{4})-(\d{2})-(\d{2})/);
-        if (dateMatch) {
-          dateObj = new Date(dateMatch[0]);
-        } else {
-          return { date: dateTimeStr, time: '' };
-        }
-      }
-      
-      // Format in UTC timezone
-      const day = dateObj.getUTCDate();
-      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const month = monthNames[dateObj.getUTCMonth()];
-      const year = dateObj.getUTCFullYear();
-      const date = `${day}/${month}/${year}`;
-      
-      let hours = dateObj.getUTCHours();
-      const minutes = String(dateObj.getUTCMinutes()).padStart(2, '0');
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12 || 12;
-      const time = `${hours}:${minutes} ${ampm}`;
-      
-      return { date, time };
-    } catch (error) {
-      console.error('[QAAgentDashboard] Error formatting date:', dateTimeStr, error);
-      return { date: dateTimeStr, time: '' };
-    }
-  };
+  // Format date/time in IST (Asia/Kolkata)
+  const formatDateTime = (dateTimeStr) => formatISTDateTimeParts(dateTimeStr);
 
   // Fetch dashboard data on mount
   // Call dashboard/filter on any filter change (add date/task/project if needed)
@@ -265,7 +235,7 @@ const QAAgentDashboard = ({ embedded = false }) => {
     } catch (err) {
       logError('[QAAgentDashboard] Error fetching dashboard data:', err);
       setError(getFriendlyErrorMessage(err));
-      toast.error(getFriendlyErrorMessage(err));
+      showApiError(err);
     } finally {
       setLoading(false);
     }
@@ -480,9 +450,10 @@ const QAAgentDashboard = ({ embedded = false }) => {
         )
       )}
       
-      {activeTab === 'billable_report' && <BillableReport />}
-
+      {activeTab === 'billable_report' && <BillableReport title="Agents Billable Report" />}
       {activeTab === 'qa_billable_report' && <QABillableReport />}
+      {activeTab === 'kra_report' && <KraReport />}
+      {activeTab === 'my_hours' && <QAHoursTracker mode="self" />}
 
       {activeTab === 'audit_report' && <QAIndividualAuditReport />}
       

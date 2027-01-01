@@ -81,24 +81,28 @@ export const fetchQCAFDList = async () => {
  * Generate sample data from tracker file
  * @param {number} tracker_id - Tracker ID
  * @param {number} logged_in_user_id - Logged in user ID
- * @param {number} sampling_percentage - Sampling percentage (optional, defaults to 10 if not provided)
+ * @param {number} sampling_percentage - Sampling percentage (optional; backend resolves task-specific value if not provided)
  * @returns {Promise} Sample data response with file URL and records
  */
 export const generateQCSample = async (
   tracker_id,
   logged_in_user_id,
-  sampling_percentage = 10,
+  sampling_percentage,
 ) => {
   try {
     log(
       `[QC Service] Generating sample for tracker ${tracker_id} with sampling percentage ${sampling_percentage}%`,
     );
 
-    const response = await nodeApi.post("/qc-records/generate-sample", {
-      tracker_id,
-      logged_in_user_id,
-      sampling_percentage,
-    });
+    const response = await nodeApi.post(
+      "/qc-records/generate-sample",
+      {
+        tracker_id,
+        logged_in_user_id,
+        sampling_percentage,
+      },
+      { timeout: 180000 },
+    );
 
     log(`[QC Service] Sample generated successfully:`, response.data);
     log(
@@ -115,6 +119,29 @@ export const generateQCSample = async (
     return response.data;
   } catch (error) {
     logError("[QC Service] Error generating QC sample:", error);
+    throw error;
+  }
+};
+
+/**
+ * Load one extra file row that was not in the percentage sample.
+ * Uses the same file as generate-sample (latest rework upload when one is pending).
+ */
+export const lookupQCRow = async (tracker_id, logged_in_user_id, query) => {
+  try {
+    const response = await nodeApi.post(
+      "/qc-records/lookup-row",
+      {
+        tracker_id,
+        logged_in_user_id,
+        excel_row: query?.excel_row,
+        qc_code: query?.qc_code,
+      },
+      { timeout: 180000 },
+    );
+    return response.data;
+  } catch (error) {
+    logError("[QC Service] Error looking up QC row:", error);
     throw error;
   }
 };
@@ -156,7 +183,7 @@ export const saveQCRecord = async (payload) => {
       qc_score: payload.qc_score,
       status: payload.status,
       file_record_count: payload.file_record_count,
-      data_generated_count: payload.data_generated_count,
+      data_generated_count: payload.qc_generated_count,
       qc_file_records: payload.qc_file_records,
       error_score: payload.error_score,
       error_list_length: payload.error_list?.length || 0,

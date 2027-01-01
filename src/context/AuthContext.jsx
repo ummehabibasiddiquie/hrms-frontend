@@ -14,6 +14,8 @@
  */
 
 import { createContext, useState, useContext, useMemo, useEffect } from "react";
+import { ROUTES } from "../routes/paths";
+import { isOperationsRole, isProjectManagerLike } from "../utils/roles";
 
 // Create Auth Context
 const AuthContext = createContext();
@@ -74,7 +76,7 @@ export const AuthProvider = ({ children }) => {
               : 'You have been logged out because a new login was detected in another tab.';
             
             alert(message);
-            window.location.href = '/login';
+            window.location.href = ROUTES.LOGIN;
           }
         } catch (error) {
           console.error('[Auth] Error handling new login trigger:', error);
@@ -88,7 +90,7 @@ export const AuthProvider = ({ children }) => {
         sessionStorage.removeItem("user");
         sessionStorage.removeItem("session_id");
         sessionStorage.removeItem("token");
-        window.location.href = '/login';
+        window.location.href = ROUTES.LOGIN;
       }
     };
 
@@ -175,57 +177,91 @@ export const AuthProvider = ({ children }) => {
   const permissions = useMemo(() => {
     if (!user) return {};
 
-    // Get role_id for role-based checks - ensure proper type conversion
+    // Role-based only (role_id / role_name). Designation is display-only — never used for access.
     const roleId = Number(user.role_id || user.user_role_id || 0);
-    const designation = String(user.designation || user.user_designation || '').toLowerCase().trim();
     const roleName = String(user.role_name || user.user_role || '').toLowerCase().trim();
 
-    // Check if user is Admin, Project Manager, or Assistant Manager
-    // PRIORITY: roleId check first (most reliable), then fallback to name checks
-    const isAdmin = 
-      roleId === 1 || 
-      roleName === 'admin' || 
-      designation === 'admin';
+    const isAdmin =
+      roleId === 1 ||
+      roleId === 2 ||
+      roleName === 'admin' ||
+      roleName === 'super admin';
     
-    const isProjectManager = 
-      roleId === 3 || 
-      roleName.includes('project manager') || 
-      designation.includes('project manager');
+    const isProjectManager = isProjectManagerLike(roleId, roleName);
+    const isOperations = isOperationsRole(roleId, roleName);
     
-    const isAssistantManager = 
-      roleId === 4 || 
-      designation.includes('assistant') || 
-      designation.includes('asst') ||
-      roleName.includes('assistant') ||
-      roleName.includes('asst');
+    const isTeamLeader =
+      roleId === 7 ||
+      roleName.includes('team leader');
+
+    // Must not treat "assistant team leader" as Assistant Manager
+    const isAssistantManager =
+      !isTeamLeader && (
+        roleId === 4 ||
+        roleName === 'assistant manager' ||
+        (roleName.includes('assistant') && !roleName.includes('team leader')) ||
+        (roleName.includes('asst') && !roleName.includes('team leader'))
+      );
 
     // Calculate permissions
+    const hasQcFlag = Number(user.qc_permission) === 1;
+    const hasAuditFlag = Number(user.audit_permission) === 1;
+    const hasQcOverviewFlag =
+      Number(user.qc_overview_permission) === 1 ||
+      user.qc_overview_permission === true ||
+      user.qc_overview_permission === "1";
+    const isQA =
+      roleId === 5 ||
+      roleName === "qa";
+
     const calculatedPermissions = {
-      // Can create/manage users - based on user_creation_permission flag OR Admin role
+      isTeamLeader,
+      isOperations,
+      isReadOnly: isTeamLeader,
+      canViewAsAssistantManager: isAssistantManager || isTeamLeader,
+      // Only QA keeps Agent Files & QC by role. Everyone else needs qc_permission.
+      canAccessAgentFilesQc: isQA || hasQcFlag,
+      // Only permission holders get manager QA Agent Audit. QA still sees their own audit report in QA screens.
+      canAccessQaAgentAudit: hasAuditFlag,
+      canAccessQcReportOverview: hasQcOverviewFlag,
+      canManageUserPermissions: isAdmin,
+      // Can create/manage users - based on user_creation_permission flag
       canManageUsers:
+        !isTeamLeader && (
         user.user_creation_permission === 1 ||
         user.user_creation_permission === "1" ||
-        roleId === 1 ||  // Super Admin
-        roleId === 2,    // Admin
+        roleId === 1 ||
+        roleId === 2 ||
+        roleId === 3 ||
+        roleId === 8 ||
+        isAdmin ||
+        isProjectManager),
 
       // Can create/manage projects - based on project_creation_permission flag OR role
       // Accessible to: Admin (1), Project Manager (3), Assistant Manager (4)
       canManageProjects:
+        !isTeamLeader &&
+        !isOperations && (
         user.project_creation_permission === 1 ||
         user.project_creation_permission === "1" ||
         roleId === 1 ||  // Admin
-        roleId === 3 ||  // Project Manager  
+        roleId === 3 ||  // Project Manager
         roleId === 4 ||  // Assistant Manager - EXPLICIT CHECK
         isAdmin ||
         isProjectManager ||
-        isAssistantManager,
+        isAssistantManager),
 
-      // Super Admin check - strictly based on role_id === 1
-      isSuperAdmin: roleId === 1,
+      // Super Admin check - if user has both permissions, they're essentially a super admin
+      isSuperAdmin:
+        (user.user_creation_permission === 1 || user.user_creation_permission === "1") &&
+        (user.project_creation_permission === 1 || user.project_creation_permission === "1"),
 
       // Can view salary details
       canViewSalary:
         String(user.role_name || "").toLowerCase() === "admin" ||
+        String(user.role_name || "").toLowerCase() === "super admin" ||
+        String(user.role_name || "").toLowerCase() === "project manager" ||
+        String(user.role_name || "").toLowerCase() === "operations" ||
         String(user.user_role || "").toUpperCase() === "FINANCE_HR",
     };
 
@@ -233,11 +269,11 @@ export const AuthProvider = ({ children }) => {
     console.log('[AuthContext] Permission Check:', {
       userId: user.user_id,
       roleId,
-      designation,
       roleName,
       isAdmin,
       isProjectManager,
       isAssistantManager,
+      isTeamLeader,
       canManageProjects: calculatedPermissions.canManageProjects,
       project_creation_permission: user.project_creation_permission,
       roleIdType: typeof roleId

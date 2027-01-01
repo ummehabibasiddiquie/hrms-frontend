@@ -12,11 +12,15 @@ import BillableReport from "../common/BillableReport";
 import QATrackerReport from './QATrackerReport';
 import QAAgentList from './QAAgentList';
 import QAAgentAudit from './QAAgentAudit';
+import QAHoursTracker from "../QAAgentDashboard/QAHoursTracker";
+import QAIndividualAuditReport from "../QAAgentDashboard/QAIndividualAuditReport";
 import { DateRangePicker } from '../common/CustomCalendar';
+import { formatISTDateTimeParts } from '../../utils/dateTimeIST';
+import { useRoutedDashboardTab } from '../../hooks/useRoutedDashboardTab';
 
 const AssistantManagerDashboard = () => {
   // StatCard component for dashboard stats
-  const StatCard = ({ title, value, subtext, icon: Icon, trend = 'neutral', alert, className = '' }) => (
+  const StatCard = ({ title, value, subtext, icon: Icon, trend = 'neutral', alert, className = '', valueClassName = '' }) => (
     <div
       className={`relative overflow-hidden rounded-xl shadow-md hover:shadow-lg transition-all duration-300 min-w-0 group/card transform hover:-translate-y-1 ${className} 
         ${alert ? 'bg-white border-2 border-red-300' : 'bg-white border-2 border-slate-200 hover:border-blue-300'}`}
@@ -35,7 +39,7 @@ const AssistantManagerDashboard = () => {
           </div>
 
           {/* Value */}
-          <h3 className={`text-2xl sm:text-3xl font-extrabold truncate ${alert ? 'text-red-700' : 'text-slate-900'}`}>
+          <h3 className={`text-2xl sm:text-3xl font-extrabold truncate ${alert ? 'text-red-700' : 'text-slate-900'} ${valueClassName}`}>
             {value}
           </h3>
 
@@ -61,9 +65,17 @@ const AssistantManagerDashboard = () => {
     </div>
   );
 
-  // Tab state for navigation
-  const [activeTab, setActiveTab] = useState('overview');
-  const { user } = useAuth();
+  // Tab state synced to ?tab= (same pattern as Manage → adminTab)
+  const [activeTab, setActiveTab] = useRoutedDashboardTab('overview');
+  const { user, isTeamLeader, canAccessAgentFilesQc, canAccessQaAgentAudit } = useAuth();
+
+  // Team Leaders should never land on QA Report
+  useEffect(() => {
+    if (isTeamLeader && activeTab === 'qa_hours') {
+      setActiveTab('overview');
+    }
+  }, [isTeamLeader, activeTab, setActiveTab]);
+
   // Project/task name mapping state
   const [projectNameMap, setProjectNameMap] = useState({});
   const [taskNameMap, setTaskNameMap] = useState({});
@@ -107,6 +119,7 @@ const AssistantManagerDashboard = () => {
     totalAgents: 0,
     qcPending: 0,
     billableHours: 0,
+    assignedHours: 0,
     avgQcScore: 0,
     latestQc: [],
   });
@@ -115,6 +128,7 @@ const AssistantManagerDashboard = () => {
 
   // Fetch dashboard data
   useEffect(() => {
+    let cancelled = false;
     const fetchDashboard = async () => {
       setLoading(true);
       try {
@@ -137,6 +151,7 @@ const AssistantManagerDashboard = () => {
           payload.date_to = today;
         }
         const res = await api.post('/dashboard/filter', payload);
+        if (cancelled) return;
         if (res.data && res.data.status === 200) {
           const data = res.data.data || {};
           console.log('[AssistantManagerDashboard] Dashboard API data:', data);
@@ -148,16 +163,15 @@ const AssistantManagerDashboard = () => {
             .map(row => ({
               ...row,
               user_name: row.user_name || '-',
-              project_name: projectNameMap[String(row.project_id)] || row.project_name || String(row.project_id) || '-',
               file_name: row.tracker_file ? row.tracker_file.split('/').pop() : '-',
               qc_score: row.qc_score || '-',
               date: row.date_time ? row.date_time.split(' ')[0] : '-',
-              task_name: taskNameMap[String(row.task_id)] || row.task_name || String(row.task_id) || '-',
             }));
           setStats({
             totalAgents: (data.users || []).length,
             qcPending: (data.tracker || []).filter(row => row.tracker_file && row.qc_status === 'pending').length,
             billableHours: (data.summary?.total_billable_hours || 0).toFixed(2),
+            assignedHours: (data.summary?.total_assigned_hours || 0).toFixed(2),
             avgQcScore: '-', // Not provided in response
             latestQc,
           });
@@ -165,13 +179,22 @@ const AssistantManagerDashboard = () => {
           setStats({ totalAgents: 0, qcPending: 0, billableHours: 0, avgQcScore: 0, latestQc: [] });
         }
       } catch (err) {
-        setError(getFriendlyErrorMessage(err));
+        if (!cancelled) setError(getFriendlyErrorMessage(err));
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     fetchDashboard();
-  }, [user, dateRange, device_id, device_type, projectNameMap, taskNameMap]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, dateRange, device_id, device_type]);
+
+  const latestQcFiles = stats.latestQc.map(row => ({
+    ...row,
+    project_name: projectNameMap[String(row.project_id)] || row.project_name || String(row.project_id) || '-',
+    task_name: taskNameMap[String(row.task_id)] || row.task_name || String(row.task_id) || '-',
+  }));
 
   // const handleDateChange = (field, value) => {
   //   setDateRange((prev) => ({ ...prev, [field]: value }));
@@ -189,9 +212,9 @@ const AssistantManagerDashboard = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto pb-10">
+    <div className={`max-w-7xl mx-auto ${activeTab === 'billable_report' ? 'pb-2' : 'space-y-4 pb-10'}`}>
       {/* Navigation Tabs */}
-      <AssistantManagerTabsNavigation activeTab={activeTab} setActiveTab={setActiveTab} />
+      <AssistantManagerTabsNavigation activeTab={activeTab} setActiveTab={setActiveTab} compact={activeTab === 'billable_report'} />
       
       {/* Overview Tab Content */}
       {activeTab === 'overview' && (
@@ -260,10 +283,11 @@ const AssistantManagerDashboard = () => {
               <StatCard
                 icon={Clock}
                 title="Total Billable Hours"
-                value={Number(stats.billableHours).toFixed(2)}
-                subtext="Billable hours"
+                value={`${Number(stats.billableHours).toFixed(2)} / ${Number(stats.assignedHours).toFixed(2)}`}
+                subtext="Billable / Assigned hours"
                 trend="up"
                 className="h-32 flex flex-col justify-center"
+                valueClassName="text-xl sm:text-2xl"
               />
               {/* <StatCard
                 icon={TrendingUp}
@@ -319,7 +343,7 @@ const AssistantManagerDashboard = () => {
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {stats.latestQc.map((file, index) => (
+                  {latestQcFiles.map((file, index) => (
                     <div
                       key={file.tracker_id || index}
                       className="group px-6 py-5 hover:bg-gradient-to-r hover:from-blue-50 hover:to-indigo-50 transition-all duration-200"
@@ -344,19 +368,11 @@ const AssistantManagerDashboard = () => {
                             </p>
                             <div className="text-sm font-bold text-slate-800">
                               {file.date_time ? (() => {
-                                const date = new Date(file.date_time);
-                                const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-                                const day = date.getUTCDate();
-                                const month = monthNames[date.getUTCMonth()];
-                                const year = date.getUTCFullYear();
-                                let hours = date.getUTCHours();
-                                const minutes = String(date.getUTCMinutes()).padStart(2, '0');
-                                const ampm = hours >= 12 ? 'PM' : 'AM';
-                                hours = hours % 12 || 12;
+                                const { date, time } = formatISTDateTimeParts(file.date_time);
                                 return (
                                   <>
-                                    <div>{day}/{month}/{year}</div>
-                                    <div className="text-xs text-slate-600">{hours}:{minutes} {ampm}</div>
+                                    <div>{date}</div>
+                                    <div className="text-xs text-slate-600">{time}</div>
                                   </>
                                 );
                               })() : "-"}
@@ -409,26 +425,28 @@ const AssistantManagerDashboard = () => {
       )}
       
       {/* Billable Report Tab */}
-      {activeTab === 'billable_report' && (
-        <div className="max-w-7xl mx-auto mt-6">
-          <BillableReport />
-        </div>
-      )}
+      {activeTab === 'billable_report' && <BillableReport />}
       {activeTab === 'tracker_report' && (
         <div className="max-w-7xl mx-auto mt-6">
           <QATrackerReport />
         </div>
       )}
-      {activeTab === 'agent_file_report' && (
+      {activeTab === 'agent_file_report' && canAccessAgentFilesQc && (
         <div className="max-w-7xl mx-auto mt-6">
           <QAAgentList />
         </div>
       )}
-      {activeTab === 'qa_agent_audit' && (
+      {activeTab === 'qa_hours' && !isTeamLeader && (
+        <div className="max-w-7xl mx-auto mt-6">
+          <QAHoursTracker mode="manager" />
+        </div>
+      )}
+      {activeTab === 'qa_agent_audit' && canAccessQaAgentAudit && (
         <div className="max-w-7xl mx-auto mt-6">
           <QAAgentAudit />
         </div>
       )}
+      {activeTab === 'audit_report' && isTeamLeader && <QAIndividualAuditReport />}
     </div>
   );
 };

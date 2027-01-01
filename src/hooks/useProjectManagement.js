@@ -193,6 +193,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
           projectCategoryId: '',
           requires_ai_evaluation: false,
           requires_duplicate_check: false,
+          sopLinks: [],
      });
 
      const [projectFiles, setProjectFiles] = useState([]);
@@ -211,10 +212,6 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
 
           if (!newProject.name?.trim()) {
                errors.name = "This field is required";
-          }
-
-          if (!newProject.projectManagerId) {
-               errors.projectManagerId = "This field is required";
           }
 
           if (!newProject.assistantManagerIds?.length) {
@@ -241,10 +238,13 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                const formData = new FormData();
                
                // Append basic fields
+               if (userId) formData.append('logged_in_user_id', userId);
                formData.append('project_name', newProject.name.trim());
                formData.append('project_code', newProject.code.trim());
                formData.append('project_description', newProject.description?.trim() || '');
-               formData.append('project_manager_id', Number(newProject.projectManagerId));
+               if (newProject.projectManagerId) {
+                    formData.append('project_manager_id', Number(newProject.projectManagerId));
+               }
                
                // Append project category if selected
                if (newProject.projectCategoryId) {
@@ -259,6 +259,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                // Append validation requirement fields
                formData.append('requires_ai_evaluation', newProject.requires_ai_evaluation ? 'true' : 'false');
                formData.append('requires_duplicate_check', newProject.requires_duplicate_check ? 'true' : 'false');
+               formData.append('sop_links', JSON.stringify(newProject.sopLinks || []));
                
                // Append all files
                if (projectFiles && projectFiles.length > 0) {
@@ -319,7 +320,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
           try {
                // Fetch the full project details including project_category_name and project_files
                if (userId && project.project_id) {
-                    const response = await fetchProjectsList(userId);
+                    const response = await fetchProjectsList(userId, { includeInactive: true });
                     const fullProject = response.data?.find(p => p.project_id === project.project_id);
                     
                     if (fullProject) {
@@ -331,6 +332,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                               project_category_name: fullProject.project_category_name,
                               project_category_id: fullProject.project_category_id,
                               project_files: fullProject.project_files,
+                              sop_links: fullProject.sop_links,
                               requires_ai_evaluation: fullProject.requires_ai_evaluation,
                               requires_duplicate_check: fullProject.requires_duplicate_check
                          };
@@ -359,6 +361,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                projectCategoryId: String(project.projectCategoryId || project.project_category_id || ''),
                requires_ai_evaluation: project.requires_ai_evaluation ?? false,
                requires_duplicate_check: project.requires_duplicate_check ?? false,
+               sopLinks: Array.isArray(project.sop_links) ? project.sop_links : [],
           });
           
           // Set projectFiles from project.project_files array (URLs)
@@ -412,10 +415,6 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                errors.code = "This field is required";
           }
 
-          if (!projectData.projectManagerId) {
-               errors.projectManagerId = "This field is required";
-          }
-
           if (!projectData.assistantManagerIds?.length) {
                errors.assistantManagerIds = "This field is required";
           }
@@ -443,7 +442,9 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                formData.append('project_name', projectData.name.trim());
                formData.append('project_code', projectData.code.trim());
                formData.append('project_description', projectData.description?.trim() || '');
-               formData.append('project_manager_id', Number(projectData.projectManagerId));
+               if (projectData.projectManagerId) {
+                    formData.append('project_manager_id', Number(projectData.projectManagerId));
+               }
                
                // Append project category if provided
                if (projectData.projectCategoryId) {
@@ -458,6 +459,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                // Append validation requirement fields
                formData.append('requires_ai_evaluation', projectData.requires_ai_evaluation ? 'true' : 'false');
                formData.append('requires_duplicate_check', projectData.requires_duplicate_check ? 'true' : 'false');
+               formData.append('sop_links', JSON.stringify(projectData.sopLinks || []));
                
                // Process ALL files - both existing (to keep) and new (to upload)
                const existingFileUrls = [];
@@ -591,7 +593,8 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
           setIsDeleting(true);
 
           try {
-               const response = await deleteProject(deletingProject.id);
+               const projectId = deletingProject.id || deletingProject.project_id;
+               const response = await deleteProject(projectId);
 
                if (response?.status === 200 || response?.status === 201) {
                     toast.success("Project deleted successfully!", {
@@ -681,6 +684,19 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
           if (taskPayload?.importantColumns && taskPayload.importantColumns.length > 0) {
                formData.append('important_columns', JSON.stringify(taskPayload.importantColumns));
           }
+
+          if (taskPayload?.qaCountColumn !== undefined) {
+               formData.append('qa_count_column', taskPayload.qaCountColumn || '');
+          }
+          if (taskPayload?.qaTargetRanges !== undefined) {
+               formData.append('qa_target_ranges', JSON.stringify(taskPayload.qaTargetRanges || []));
+          }
+          if (taskPayload?.qaMinutesPerFile !== undefined) {
+               formData.append('qa_minutes_per_file', String(taskPayload.qaMinutesPerFile ?? ''));
+          }
+          if (taskPayload?.qaMinutesPerRecord !== undefined) {
+               formData.append('qa_minutes_per_record', String(taskPayload.qaMinutesPerRecord ?? ''));
+          }
           
           // Append file if provided
           if (taskPayload?.file) {
@@ -695,11 +711,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                          className: "toast-success toast-animate",
                          duration: 4000,
                     });
-
-                    if (loadProjects) {
-                         await loadProjects();
-                    }
-
+                    // Keep current project selected; TaskTable / task counts refresh locally.
                     return true;
                }
 
@@ -761,6 +773,18 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
           if (taskPayload?.importantColumns !== undefined && taskPayload.importantColumns.length > 0) {
                formData.append('important_columns', JSON.stringify(taskPayload.importantColumns));
           }
+          if (taskPayload?.qaCountColumn !== undefined) {
+               formData.append('qa_count_column', taskPayload.qaCountColumn || '');
+          }
+          if (taskPayload?.qaTargetRanges !== undefined) {
+               formData.append('qa_target_ranges', JSON.stringify(taskPayload.qaTargetRanges || []));
+          }
+          if (taskPayload?.qaMinutesPerFile !== undefined) {
+               formData.append('qa_minutes_per_file', String(taskPayload.qaMinutesPerFile ?? ''));
+          }
+          if (taskPayload?.qaMinutesPerRecord !== undefined) {
+               formData.append('qa_minutes_per_record', String(taskPayload.qaMinutesPerRecord ?? ''));
+          }
           if (taskPayload?.file !== undefined) {
                formData.append('task_file', taskPayload.file);
           }
@@ -773,11 +797,8 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                          className: "toast-success toast-animate",
                          duration: 4000,
                     });
-
-                    if (loadProjects) {
-                         await loadProjects();
-                    }
-
+                    // Do not reload the full project list — that remounts the panel and
+                    // resets selection to the first project. TaskTable refreshes itself.
                     return true;
                }
 
@@ -796,23 +817,14 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
           if (!taskId) return false;
 
           try {
-               const response = await deleteTaskApi({ 
-                    project_id: projectId, 
-                    task_id: taskId,
-                    device_id: deviceInfo.deviceId || 'web',
-                    device_type: deviceInfo.deviceType || 'Laptop'
-               });
+               const response = await deleteTaskApi(projectId, taskId);
 
                if (response?.status === 200 || response?.status === 201) {
                     toast.success("Task deleted successfully", {
                          className: "toast-success toast-animate",
                          duration: 4000,
                     });
-
-                    if (loadProjects) {
-                         await loadProjects();
-                    }
-
+                    // Keep current project selected; task list/count refresh locally.
                     return true;
                }
 
@@ -839,6 +851,7 @@ export const useProjectManagement = (initialProjects, onUpdateProjects, loadProj
                projectCategoryId: '',
                requires_ai_evaluation: false,
                requires_duplicate_check: false,
+               sopLinks: [],
           });
           setProjectFiles([]);
           setFormErrors({});

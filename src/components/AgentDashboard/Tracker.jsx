@@ -2,6 +2,9 @@
 function filterApiErrorMessage(msg) {
   if (!msg) return "Something went wrong. Please try again.";
   const lower = msg.toLowerCase();
+  if (lower.includes("file upload failed") || lower.includes("tracker has not been submitted")) {
+    return "File upload failed. Your tracker has not been submitted. Please upload the file again and retry.";
+  }
   if (lower.includes("file") && lower.includes("type")) return "Uploaded file type is not allowed. Only Excel files are accepted.";
   if (lower.includes("file") && lower.includes("size")) return "Uploaded file is too large. Max allowed size is 10MB.";
   if (lower.includes("required")) return "Some required fields are missing. Please check your input.";
@@ -13,7 +16,7 @@ function filterApiErrorMessage(msg) {
   // Default: show a generic error but append the backend reason in parentheses
   return `Action failed. (${msg})`;
 }
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { toast } from "react-hot-toast";
 import { Download, Trash2, RotateCcw, RefreshCw, Copy, ChevronDown, Clock, Info } from "lucide-react";
 import { exportToCSV } from '../../utils/csvExport';
@@ -24,13 +27,68 @@ import { fileToBase64 } from "../../utils/fileToBase64";
 import { useAuth } from "../../context/AuthContext";
 import { log, logError } from "../../config/environment";
 import SearchableSelect from "../common/SearchableSelect";
+import TaskSopViewer, { SopNoticeModal } from "../common/TaskSopViewer";
+import { requestDesktopReminderPermission } from "./ClockFileReminder";
+import { DateRangePicker } from "../common/CustomCalendar";
 import { Briefcase, ListChecks } from "lucide-react";
+import { formatISTDateTimeParts, getISTParts, formatISTDateMedium, formatISTDateISO, todayISTISO } from "../../utils/dateTimeIST";
 
-// Helper to get today's date in YYYY-MM-DD format
-const getTodayDate = () => {
-  const today = new Date();
-  return today.toISOString().split('T')[0];
-};
+
+// Helper to get today's date in YYYY-MM-DD format (IST)
+const getTodayDate = () => todayISTISO() || new Date().toISOString().split('T')[0];
+
+const NOFILE_CLOCK_PROJECT_IDS = [7, 8];
+
+/** Training / Sample: clock-in required, but submit/clock-out allowed without a file. */
+function isNoFileClockProject(project) {
+  if (!project) return false;
+  const id = Number(project.project_id);
+  if (NOFILE_CLOCK_PROJECT_IDS.includes(id)) return true;
+  const name = String(project.project_name || "").trim().toLowerCase();
+  return name === "training" || name === "sample";
+}
+
+/** Format clock duration: 10m, 1h, 1h 02m. */
+function formatDurationLabel({ minutes, hours, label } = {}) {
+  let totalMins = null;
+  if (minutes != null && minutes !== "" && !Number.isNaN(Number(minutes))) {
+    totalMins = Math.max(0, Math.floor(Number(minutes)));
+  } else if (hours != null && hours !== "" && !Number.isNaN(Number(hours))) {
+    totalMins = Math.max(0, Math.round(Number(hours) * 60));
+  } else if (label && /^\d+h( \d{2}m)?$|^\d+m$/.test(String(label).trim())) {
+    return String(label).trim();
+  }
+  if (totalMins == null) return "—";
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h <= 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+/**
+ * 1–30s (first minute) → 1m; 1–30s past a whole minute → keep floor;
+ * >30s → +1m only (e.g. 1h 12m 35s → 1h 13m, not 1h 14m).
+ */
+function roundSecondsToWorkedMinutes(totalSeconds) {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  if (secs <= 0) return 0;
+  const whole = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (rem === 0) return whole;
+  if (rem <= 30) return whole === 0 ? 1 : whole;
+  return whole + 1;
+}
+
+function durationHoursDecimal({ minutes, hours } = {}) {
+  if (minutes != null && !Number.isNaN(Number(minutes))) {
+    return Math.max(0, Number(minutes)) / 60;
+  }
+  if (hours != null && !Number.isNaN(Number(hours))) {
+    return Math.max(0, Number(hours));
+  }
+  return 0;
+}
 
 const Tracker = ({ embedded = false }) => {
   // Auth context for user info
@@ -42,6 +100,8 @@ const Tracker = ({ embedded = false }) => {
   const [selectedProject, setSelectedProject] = useState("");
   const [selectedTask, setSelectedTask] = useState("");
   const [shiftType, setShiftType] = useState("day");
+  const rosterShiftRef = useRef("day");
+  const shiftChosenByUserRef = useRef(false);
   const [baseTarget, setBaseTarget] = useState("");
   const [baseTargetLoading, setBaseTargetLoading] = useState(false);
   const [productionTarget, setProductionTarget] = useState("");
@@ -100,10 +160,7 @@ const Tracker = ({ embedded = false }) => {
   const [, forceUpdate] = useState(0);
 
   // Date state for header (default to today)
-  const [entryDate] = useState(() => {
-    const d = new Date();
-    return d.toISOString().slice(0, 10);
-  });
+  const [entryDate] = useState(() => todayISTISO());
 
   // Table states
   const [trackers, setTrackers] = useState([]);
@@ -118,75 +175,69 @@ const Tracker = ({ embedded = false }) => {
   const [startDate, setStartDate] = useState(getTodayDate());
   const [endDate, setEndDate] = useState(getTodayDate());
 
+  // Tooltip states for dropdown buttons
+  const [projectTooltip, setProjectTooltip] = useState(false);
+  const [taskTooltip, setTaskTooltip] = useState(false);
+
   // Modal state
   const [showModal, setShowModal] = useState(false);
+  const [clockSession, setClockSession] = useState(null);
+  const [clockBusy, setClockBusy] = useState(false);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const [dayUtilization, setDayUtilization] = useState(null);
+  const [showUtilizationModal, setShowUtilizationModal] = useState(false);
+  const [sessionTrackers, setSessionTrackers] = useState([]);
+  const [sessionTrackersLoading, setSessionTrackersLoading] = useState(false);
+  const [showSessionTrackersModal, setShowSessionTrackersModal] = useState(false);
+  const [sopNotice, setSopNotice] = useState(null);
+  const [sopFeedback, setSopFeedback] = useState([]);
+  const [sopTaskInfo, setSopTaskInfo] = useState(null);
+  const sopNoticeForRef = useRef("");
+  const [reworkLock, setReworkLock] = useState(null);
+  const isClockedIn = Boolean(clockSession?.clock_in_at && !clockSession?.clock_out_at);
+  const isClockedOut = Boolean(clockSession?.clock_out_at);
+  const reworkLocked = Boolean(reworkLock?.is_clocked_in);
+  const trackerLocked = isClockedIn || reworkLocked;
+  const sessionMustFinish = isClockedIn || isClockedOut;
+  const selectedProjectRow = projects.find((p) => String(p.project_id) === String(selectedProject));
+  const noFileClock = isNoFileClockProject(selectedProjectRow);
+  const sessionReady = isClockedIn || isClockedOut;
+  const hasProduction =
+    productionTarget !== "" && !isNaN(Number(productionTarget)) && Number(productionTarget) >= 0;
+  const hasFile = Boolean(file) && !fileError;
+  // Hourly no-file OK while clocked in; Training/Sample may finish without a file; normal clocked-out needs a file.
+  const canSubmitTracker =
+    sessionReady &&
+    hasProduction &&
+    (hasFile || isClockedIn || (noFileClock && isClockedOut));
+  const willEndSessionOnSubmit = hasFile || noFileClock;
 
-  // Custom calendar/dropdown states
-  const [showStartPicker, setShowStartPicker] = useState(false);
-  const [showEndPicker, setShowEndPicker] = useState(false);
+  const tryCloseTrackerModal = () => {
+    if (sessionMustFinish) {
+      toast.error(
+        noFileClock
+          ? "Enter production and Submit to finish this clock session. The popup stays open until then."
+          : "While clocked in you can Submit hourly without a file, or upload a file and Submit to clock out."
+      );
+      setShowModal(true);
+      return;
+    }
+    setShowModal(false);
+    resetModalForm();
+  };
+
+  // Custom dropdown states
   const [showProjectDropdown, setShowProjectDropdown] = useState(false);
   const [showTaskDropdown, setShowTaskDropdown] = useState(false);
 
-  // Time window validation states (15-minute submission window)
-  const [isSubmissionWindowOpen, setIsSubmissionWindowOpen] = useState(false);
-  const [nextWindowTime, setNextWindowTime] = useState('');
-  const [timeRemaining, setTimeRemaining] = useState('');
-  const [currentTime, setCurrentTime] = useState(new Date());
-
-  // Helper function to check if current time is within 15-minute submission window
-  const checkSubmissionWindow = () => {
-    const now = new Date();
-    const minutes = now.getMinutes();
-    return minutes < 15;
-  };
-
-  // Helper function to calculate next window opening time
-  const getNextWindowTime = () => {
-    const now = new Date();
-    const minutes = now.getMinutes();
-    
-    if (minutes < 15) {
-      // Window is open, next window is next hour
-      const nextWindow = new Date(now);
-      nextWindow.setHours(now.getHours() + 1);
-      nextWindow.setMinutes(0);
-      nextWindow.setSeconds(0);
-      return nextWindow;
-    } else {
-      // Window is closed, show current hour's window
-      const nextWindow = new Date(now);
-      nextWindow.setHours(now.getHours() + 1);
-      nextWindow.setMinutes(0);
-      nextWindow.setSeconds(0);
-      return nextWindow;
-    }
-  };
-
-  // Helper function to format time remaining
-  const formatTimeRemaining = () => {
-    const now = new Date();
-    const minutes = now.getMinutes();
-    const seconds = now.getSeconds();
-    
-    if (minutes < 15) {
-      // Window is open - show time until it closes
-      const remainingMinutes = 14 - minutes;
-      const remainingSeconds = 60 - seconds;
-      return `${remainingMinutes}m ${remainingSeconds}s`;
-    } else {
-      // Window is closed - show time until next window opens
-      const remainingMinutes = 59 - minutes;
-      const remainingSeconds = 60 - seconds;
-      return `${remainingMinutes}m ${remainingSeconds}s`;
-    }
-  };
 
   // Function to reset modal form and all file upload states
   const resetModalForm = () => {
     // Reset basic form fields
     setSelectedProject("");
     setSelectedTask("");
-    setShiftType("day");
+    setShiftType(rosterShiftRef.current || "day");
+    shiftChosenByUserRef.current = false;
     setBaseTarget("");
     setProductionTarget("");
     setNotes("");
@@ -226,23 +277,340 @@ const Tracker = ({ embedded = false }) => {
     setTouched({});
   };
 
-  // Time window validation - update every second
+  const applyClockSession = (session) => {
+    setClockSession(session || null);
+    if (!session) return;
+    if (session.project_id) setSelectedProject(String(session.project_id));
+    if (session.task_id) setSelectedTask(String(session.task_id));
+    if (session.shift) setShiftType(String(session.shift).toLowerCase() === "night" ? "night" : "day");
+  };
+
+  // After refresh: keep the clocked project/task locked and restore once dropdown data loads.
   useEffect(() => {
-    const interval = setInterval(() => {
-      setCurrentTime(new Date());
-      setIsSubmissionWindowOpen(checkSubmissionWindow());
-      setNextWindowTime(getNextWindowTime().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }));
-      setTimeRemaining(formatTimeRemaining());
-    }, 1000);
+    if (!clockSession?.project_id || !clockSession?.task_id) return;
+    const pid = String(clockSession.project_id);
+    const tid = String(clockSession.task_id);
+    if (selectedProject !== pid) setSelectedProject(pid);
+    if (selectedTask !== tid) setSelectedTask(tid);
+    if (clockSession.shift) {
+      const nextShift = String(clockSession.shift).toLowerCase() === "night" ? "night" : "day";
+      if (shiftType !== nextShift) setShiftType(nextShift);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockSession?.project_id, clockSession?.task_id, clockSession?.shift, projects]);
 
-    // Initial check
-    setIsSubmissionWindowOpen(checkSubmissionWindow());
-    setNextWindowTime(getNextWindowTime().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }));
-    setTimeRemaining(formatTimeRemaining());
+  const loadClockSession = async () => {
+    if (!user?.user_id) return;
+    try {
+      const res = await api.post("/tracker/clock/status", { logged_in_user_id: user.user_id });
+      const session = res.data?.data?.session || null;
+      applyClockSession(session);
+      if (session?.clock_in_at) setShowModal(true);
+    } catch (error) {
+      logError("[Tracker] Clock status failed:", error);
+    }
+  };
 
-    return () => clearInterval(interval);
-    // eslint-disable-next-line
-  }, []);
+  const loadReworkLock = async () => {
+    if (!user?.user_id) return;
+    try {
+      const res = await api.post("/rework/clock/status", { logged_in_user_id: user.user_id });
+      setReworkLock(res.data?.data?.session || null);
+    } catch (error) {
+      logError("[Tracker] Rework clock status failed:", error);
+    }
+  };
+
+  const loadDayUtilization = async () => {
+    if (!user?.user_id) return;
+    try {
+      const res = await api.post("/tracker/clock/utilization", { logged_in_user_id: user.user_id });
+      setDayUtilization(res.data?.data || null);
+    } catch (error) {
+      logError("[Tracker] Utilization failed:", error);
+    }
+  };
+
+  const loadRosterShift = async () => {
+    if (!user?.user_id) return null;
+    try {
+      const res = await api.post("/tracker/clock/roster-shift", {
+        logged_in_user_id: user.user_id,
+      });
+      return res.data?.data || null;
+    } catch (error) {
+      logError("[Tracker] Roster shift failed:", error);
+      return null;
+    }
+  };
+
+  const applyRosterShiftSelection = (roster) => {
+    const rosterShift = String(roster?.shift || "").toUpperCase() === "NIGHT" ? "night" : "day";
+    rosterShiftRef.current = rosterShift;
+    if (shiftChosenByUserRef.current) return;
+    if (clockSession?.clock_in_at && clockSession?.shift) return;
+    setShiftType(rosterShift);
+  };
+
+  const loadSessionTrackers = async () => {
+    if (!user?.user_id) {
+      setSessionTrackers([]);
+      return;
+    }
+    const today = getTodayDate();
+    try {
+      setSessionTrackersLoading(true);
+      const roster = await loadRosterShift();
+      if (roster) applyRosterShiftSelection(roster);
+      const previousNightDate =
+        roster?.include_previous_night_shift && roster?.previous_night_date
+          ? String(roster.previous_night_date).slice(0, 10)
+          : "";
+      const res = await api.post("/tracker/view", {
+        logged_in_user_id: user.user_id,
+        user_id: user.user_id,
+        date_from: previousNightDate || today,
+        date_to: today,
+      });
+      const rows = (res.data?.data?.trackers || [])
+        .filter((t) => Number(t.user_id) === Number(user.user_id))
+        .filter((t) => {
+          if (!previousNightDate) return true;
+          const rowDate = formatISTDateISO(t.date_time, "");
+          if (rowDate !== previousNightDate) return true;
+          return String(t.shift || "").trim().toUpperCase() === "NIGHT";
+        })
+        .map((tracker) => ({
+          ...tracker,
+          project_name: tracker.project_name || getProjectName(tracker.project_id),
+          task_name: tracker.task_name || getTaskName(tracker.task_id, tracker.project_id),
+          notes: tracker.notes || tracker.tracker_note || "",
+        }))
+        .sort((a, b) => {
+          // Same field as Tracker listing / Tracker Report (not updated_date).
+          const am = getISTParts(a.date_time);
+          const bm = getISTParts(b.date_time);
+          if (!am || !bm) return 0;
+          const aMs = Date.UTC(am.year, am.month - 1, am.day, am.hours, am.minutes, am.seconds);
+          const bMs = Date.UTC(bm.year, bm.month - 1, bm.day, bm.hours, bm.minutes, bm.seconds);
+          return bMs - aMs;
+        });
+      setSessionTrackers(rows);
+    } catch (error) {
+      logError("[Tracker] Today trackers failed:", error);
+      setSessionTrackers([]);
+    } finally {
+      setSessionTrackersLoading(false);
+    }
+  };
+
+  const openSessionTrackersModal = () => {
+    loadSessionTrackers();
+    setShowSessionTrackersModal(true);
+  };
+
+  const clearHourlyFormFields = () => {
+    setProductionTarget("");
+    setNotes("");
+    setFile(null);
+    setFilePreview(null);
+    setFileBase64(null);
+    setFileError("");
+    setUploadProgress(0);
+    setIsUploading(false);
+    setUploadComplete(false);
+    setIsAIEvaluating(false);
+    setAiEvalProgress(0);
+    setAiEvalComplete(false);
+    setAiEvalSuccess(null);
+    setAiEvalError("");
+    setEvaluationResult(null);
+    setShowSuggestions(false);
+    setSuggestions([]);
+    setAiTextualSuggestion("");
+    setIsDuplicateChecking(false);
+    setDuplicateCheckProgress(0);
+    setDuplicateCheckComplete(false);
+    setDuplicateCheckSuccess(null);
+    setDuplicateCheckError("");
+    setDuplicateCheckResult(null);
+    setErrors({});
+    setTouched({});
+  };
+
+  const handleTestElapsed = async (minutes) => {
+    if (!isClockedIn) {
+      toast.error("Clock in first, then jump the timer");
+      return;
+    }
+    setClockBusy(true);
+    try {
+      const res = await api.post("/tracker/clock/test_elapsed", {
+        logged_in_user_id: user.user_id,
+        user_id: user.user_id,
+        minutes,
+      }, import.meta.env.DEV ? { baseURL: "" } : undefined);
+      applyClockSession(res.data?.data?.session);
+      toast.success(`Timer set to about ${Math.floor(minutes / 60)}h ${minutes % 60}m`);
+    } catch (error) {
+      toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not jump timer"));
+    } finally {
+      setClockBusy(false);
+    }
+  };
+
+  const loadSopNotice = async (taskId) => {
+    if (!taskId || !user?.user_id) return;
+    const key = String(taskId);
+    if (sopNoticeForRef.current === key) return;
+    try {
+      const res = await api.post("/task_sop/get", {
+        logged_in_user_id: user.user_id,
+        task_id: Number(taskId),
+      });
+      const notice = res.data?.data?.notice;
+      const fbList = res.data?.data?.feedback || [];
+      setSopFeedback(fbList);
+      setSopTaskInfo(res.data?.data?.task_info || null);
+      sopNoticeForRef.current = key;
+      if (notice?.show) {
+        setSopNotice(notice);
+      } else {
+        setSopNotice(null);
+      }
+    } catch (error) {
+      logError("[Tracker] SOP notice failed:", error);
+    }
+  };
+
+  const handleAckSopNotice = () => {
+    setSopNotice(null);
+  };
+
+  const handleClockIn = async () => {
+    if (reworkLocked) {
+      toast.error("Finish your rework/correction upload before clocking in on Tracker");
+      return;
+    }
+    if (!selectedProject || !selectedTask) {
+      toast.error("Select project and task before clock-in");
+      setTouched((prev) => ({ ...prev, selectedProject: true, selectedTask: true }));
+      return;
+    }
+    setClockBusy(true);
+    requestDesktopReminderPermission();
+    try {
+      const res = await api.post("/tracker/clock/in", {
+        logged_in_user_id: user.user_id,
+        user_id: user.user_id,
+        project_id: Number(selectedProject),
+        task_id: Number(selectedTask),
+        shift: shiftType,
+      });
+      const nextSession = res.data?.data?.session;
+      applyClockSession(nextSession);
+      toast.success("Clocked in");
+      // SOP notice only after a successful clock-in (not on task select).
+      sopNoticeForRef.current = "";
+      await loadSopNotice(selectedTask);
+      loadDayUtilization();
+      loadSessionTrackers();
+    } catch (error) {
+      toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not clock in"));
+      loadReworkLock();
+    } finally {
+      setClockBusy(false);
+    }
+  };
+
+  const handleClockOut = async () => {
+    if (!hasProduction) {
+      toast.error("Add production before clock-out");
+      return;
+    }
+    if (!noFileClock && !hasFile) {
+      toast.error("Upload a file and Submit to clock out on this project");
+      return;
+    }
+    setClockBusy(true);
+    try {
+      const res = await api.post("/tracker/clock/out", {
+        logged_in_user_id: user.user_id,
+        user_id: user.user_id,
+      });
+      applyClockSession(res.data?.data?.session);
+      toast.success(
+        `Clocked out · ${formatDurationLabel({
+          minutes: res.data?.data?.session?.worked_minutes,
+          hours: res.data?.data?.session?.worked_hours,
+          label: res.data?.data?.session?.duration_label,
+        })}`
+      );
+      loadDayUtilization();
+    } catch (error) {
+      toast.error(filterApiErrorMessage(error?.response?.data?.message || "Could not clock out"));
+    } finally {
+      setClockBusy(false);
+    }
+  };
+
+  const istStampMs = (value) => {
+    const p = getISTParts(value);
+    if (!p) return NaN;
+    return Date.UTC(p.year, p.month - 1, p.day, p.hours, p.minutes, p.seconds) - (5.5 * 60 * 60 * 1000);
+  };
+
+  const clockElapsedLabel = () => {
+    if (!clockSession?.clock_in_at) return "00:00:00";
+    const start = istStampMs(clockSession.clock_in_at);
+    const end = clockSession.clock_out_at
+      ? istStampMs(clockSession.clock_out_at)
+      : clockNow;
+    const sec = Math.max(0, Math.floor((end - start) / 1000));
+    const hh = String(Math.floor(sec / 3600)).padStart(2, "0");
+    const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+    const ss = String(sec % 60).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  };
+
+  const sessionDuration = (() => {
+    if (!clockSession?.clock_in_at) {
+      return { minutes: 0, hours: 0, label: "0m" };
+    }
+    // Live / fallback: apply 1–30s → +1m, >30s → +2m rounding from real elapsed seconds.
+    const elapsedMinutesFromTimestamps = (endMs) => {
+      const start = istStampMs(clockSession.clock_in_at);
+      if (Number.isNaN(start) || Number.isNaN(endMs)) return 0;
+      return roundSecondsToWorkedMinutes(Math.max(0, Math.floor((endMs - start) / 1000)));
+    };
+
+    if (!clockSession.clock_out_at) {
+      const minutes = elapsedMinutesFromTimestamps(clockNow);
+      return {
+        minutes,
+        hours: minutes / 60,
+        label: formatDurationLabel({ minutes }),
+      };
+    }
+    const minutes =
+      clockSession.worked_minutes != null
+        ? Number(clockSession.worked_minutes)
+        : clockSession.worked_hours != null
+          ? Math.round(Number(clockSession.worked_hours) * 60)
+          : elapsedMinutesFromTimestamps(istStampMs(clockSession.clock_out_at));
+    return {
+      minutes,
+      hours: durationHoursDecimal({ minutes, hours: clockSession.worked_hours }),
+      label: formatDurationLabel({ minutes }),
+    };
+  })();
+  const sessionBilledHours = sessionDuration.hours;
+  const hourlyTarget = Number(baseTarget) || 0;
+  const sessionExpectedProduction = hourlyTarget && sessionBilledHours
+    ? hourlyTarget * sessionBilledHours
+    : 0;
+  const sessionPreviewBillable =
+    hourlyTarget && hasProduction ? Number(productionTarget) / hourlyTarget : 0;
 
   // Fetch projects with tasks for form (fetch only once on mount or user change)
   useEffect(() => {
@@ -267,12 +635,38 @@ const Tracker = ({ embedded = false }) => {
     };
     if (user?.user_id) {
       fetchProjectsWithTasks();
+      loadClockSession();
+      loadReworkLock();
+      loadDayUtilization();
     }
   }, [user?.user_id]);
 
-  // Update tasks when project changes
+  useEffect(() => {
+    if (!isClockedIn) return undefined;
+    const timer = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isClockedIn]);
+
+  useEffect(() => {
+    if (!isClockedIn && !showUtilizationModal) return undefined;
+    const timer = setInterval(() => loadDayUtilization(), 60000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isClockedIn, showUtilizationModal]);
+
+  useEffect(() => {
+    if (user?.user_id) loadSessionTrackers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.user_id]);
+
+  useEffect(() => {
+    if (sessionMustFinish) setShowModal(true);
+  }, [sessionMustFinish]);
+
+  // Update tasks when project changes (never wipe clocked-in project/task)
   useEffect(() => {
     if (!selectedProject) {
+      if (clockSession?.project_id) return;
       setTasks([]);
       setSelectedTask("");
       setBaseTarget("");
@@ -292,30 +686,41 @@ const Tracker = ({ embedded = false }) => {
     setRequiresDuplicateCheck(requiresDuplicate);
     
     if (!project?.tasks?.find(t => String(t.task_id) === String(selectedTask))) {
-      setSelectedTask("");
-      setBaseTarget("");
+      if (clockSession?.task_id) {
+        // Keep / restore the clocked task even if dropdown data is still loading.
+        setSelectedTask(String(clockSession.task_id));
+      } else {
+        setSelectedTask("");
+        setBaseTarget("");
+      }
     }
     setLoadingTasks(false);
-  }, [selectedProject, projects, selectedTask]);
+  }, [selectedProject, projects, selectedTask, clockSession]);
 
-  // Calculate base target as user_tenure * task_target
+  // Base Target = task_target × tenure (if tenure < 1 → use 1)
   useEffect(() => {
-    if (!selectedProject || !selectedTask || !user?.user_tenure) {
+    if (!selectedProject || !selectedTask) {
       setBaseTarget("");
       return;
     }
-    setBaseTargetLoading(true);
-    const project = projects.find(p => String(p.project_id) === String(selectedProject));
-    const task = project?.tasks?.find(t => String(t.task_id) === String(selectedTask));
-    if (task && user.user_tenure) {
-      setBaseTarget(Number(task.task_target) * Number(user.user_tenure));
-    } else {
+    const project = projects.find((p) => String(p.project_id) === String(selectedProject));
+    const task = project?.tasks?.find((t) => String(t.task_id) === String(selectedTask));
+    if (!task) {
       setBaseTarget("");
+      return;
     }
+
+    let tenure = Number(user?.user_tenure ?? user?.tenure) || 1;
+    if (tenure < 1) tenure = 1;
+    const taskTarget = Number(task.task_target ?? task.per_hour_target ?? task.target ?? 0) || 0;
+
+    setBaseTargetLoading(true);
+    setBaseTarget(taskTarget * tenure);
     setBaseTargetLoading(false);
   }, [selectedProject, selectedTask, projects, user]);
 
-  // Simulate upload progress
+  // Simulate upload progress (local counter — toast must not live inside setState updater;
+  // React Strict Mode can invoke updaters twice and showed the success toast twice).
   const simulateUploadProgress = () => {
     setIsUploading(true);
     setUploadProgress(0);
@@ -323,17 +728,18 @@ const Tracker = ({ embedded = false }) => {
     setAiEvalComplete(false);
     setDuplicateCheckComplete(false);
 
+    let progress = 0;
     const interval = setInterval(() => {
-      setUploadProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setIsUploading(false);
-          setUploadComplete(true);
-          toast.success('File uploaded successfully!');
-          return 100;
-        }
-        return prev + 10;
-      });
+      progress += 10;
+      if (progress >= 100) {
+        clearInterval(interval);
+        setUploadProgress(100);
+        setIsUploading(false);
+        setUploadComplete(true);
+        toast.success("File uploaded successfully!", { id: "tracker_local_file_upload" });
+        return;
+      }
+      setUploadProgress(progress);
     }, 200);
   };
 
@@ -591,9 +997,8 @@ const Tracker = ({ embedded = false }) => {
     if (!baseTarget) newErrors.baseTarget = "Base Target is required.";
     if (!productionTarget) newErrors.productionTarget = "Production Target is required.";
     else if (isNaN(Number(productionTarget)) || Number(productionTarget) < 0) newErrors.productionTarget = "Enter a valid number.";
-    else if (baseTarget && Number(productionTarget) > (Number(baseTarget) * 2)) {
-      newErrors.productionTarget = `Production cannot exceed double the Base Target (Max: ${Number(baseTarget) * 2})`;
-    }
+    // 1-hour clock trackers: allow double (and above) production for every project/task.
+    // Previously only task 42/49 could exceed 2× hourly target.
     if (fileError) newErrors.file = fileError;
     return newErrors;
   };
@@ -607,9 +1012,7 @@ const Tracker = ({ embedded = false }) => {
     if (!baseTarget) newErrors.baseTarget = "Base Target is required.";
     if (!productionTarget) newErrors.productionTarget = "Production Target is required.";
     else if (isNaN(Number(productionTarget)) || Number(productionTarget) < 0) newErrors.productionTarget = "Enter a valid number.";
-    else if (baseTarget && Number(productionTarget) > (Number(baseTarget) * 2)) {
-      newErrors.productionTarget = `Production cannot exceed double the Base Target (Max: ${Number(baseTarget) * 2})`;
-    }
+    // No 2× hourly cap — double production allowed for all projects/tasks.
     if (fileError) newErrors.file = fileError;
     setErrors(newErrors);
   }, [selectedProject, selectedTask, shiftType, baseTarget, productionTarget, fileError]);
@@ -624,14 +1027,6 @@ const Tracker = ({ embedded = false }) => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     
-    // Check submission window first
-    // if (!isSubmissionWindowOpen) {
-    //   toast.error(`Tracker submissions are only allowed in the first 15 minutes of each hour. Next window opens at ${nextWindowTime}`, {
-    //     duration: 5000,
-    //     icon: '⏰'
-    //   });
-    //   return;
-    // }
     
     setTouched({ 
       selectedProject: true, 
@@ -645,12 +1040,26 @@ const Tracker = ({ embedded = false }) => {
       setErrors(clientErrors);
       forceUpdate(n => n + 1);
       if (Object.keys(clientErrors).length > 0) return;
-      if (fileError) {
-        toast.error("Please fix file upload errors before submitting", { duration: 4000 });
+      if (!isClockedIn && !isClockedOut) {
+        toast.error("Clock in before submitting this tracker", { duration: 4000 });
         return;
       }
-      if ((requiresAIValidation || requiresDuplicateCheck) && !file) {
-        toast.error("Please upload a file to complete required validations", { duration: 4000 });
+      if (!productionTarget || isNaN(Number(productionTarget)) || Number(productionTarget) < 0) {
+        toast.error("Enter production before submitting", { duration: 4000 });
+        return;
+      }
+      const endingSession = Boolean(file) || noFileClock;
+      if (!file && !isClockedIn && !noFileClock) {
+        toast.error("Upload the production file to finish this clocked-out session", { duration: 4000 });
+        return;
+      }
+      if (!file && !isClockedIn && noFileClock) {
+        // Training/Sample already clocked out — submit without file is allowed
+      } else if (!file && isClockedIn) {
+        // Hourly submit while clocked in — allowed for all projects
+      }
+      if (fileError) {
+        toast.error("Please fix file upload errors before submitting", { duration: 4000 });
         return;
       }
       if (requiresAIValidation && file) {
@@ -685,10 +1094,18 @@ const Tracker = ({ embedded = false }) => {
       const formData = new FormData();
       formData.append('project_id', Number(selectedProject));
       formData.append('task_id', Number(selectedTask));
-      formData.append('shift', shiftType);
+      formData.append('shift', String(shiftType || "day").toUpperCase());
       formData.append('user_id', user?.user_id);
+      formData.append('logged_in_user_id', user?.user_id);
       formData.append('production', Number(productionTarget));
-      formData.append('tenure_target', Number(baseTarget));
+      {
+        const project = projects.find((p) => String(p.project_id) === String(selectedProject));
+        const task = project?.tasks?.find((t) => String(t.task_id) === String(selectedTask));
+        const taskTarget = Number(task?.task_target ?? task?.per_hour_target ?? task?.target ?? 0) || 0;
+        let tenure = Number(user?.user_tenure ?? user?.tenure) || 1;
+        if (tenure < 1) tenure = 1;
+        formData.append('tenure_target', taskTarget * tenure);
+      }
       
       if (notes && notes.trim()) {
         formData.append('tracker_note', notes.trim());
@@ -700,22 +1117,28 @@ const Tracker = ({ embedded = false }) => {
       
       try {
         log('[Tracker] Submitting tracker with FormData');
-        
-        // If file is uploaded, run process-excel first to create hashes
-        if (file) {
+        // Use a single toast id so we don't show "success" and "failed" together
+        const fileStageToastId = 'tracker_file_stage';
+        const selectedProjectData = projects.find(
+          (p) => String(p.project_id) === String(selectedProject)
+        );
+        const projectRequiresDuplicateCheck = Boolean(
+          selectedProjectData?.requires_duplicate_check
+        );
+
+        // Hash/duplicate processing only when the project requires it.
+        // Otherwise skip — large Excel row-by-row inserts were hanging submit for minutes.
+        if (file && projectRequiresDuplicateCheck) {
           try {
             log('[Tracker] Running process-excel for file processing first');
-            
-            // Get the selected project's requires_duplicate_check value
-            const selectedProjectData = projects.find(p => p.project_id === Number(selectedProject));
-            const projectRequiresDuplicateCheck = selectedProjectData?.requires_duplicate_check || false;
-            
+            toast.loading("Processing Excel file…", { id: fileStageToastId });
+
             const processFormData = new FormData();
             processFormData.append('file', file);
             processFormData.append('user_id', user?.user_id);
             processFormData.append('project_id', Number(selectedProject));
             processFormData.append('task_id', Number(selectedTask));
-            processFormData.append('duplicate_check', projectRequiresDuplicateCheck);
+            processFormData.append('duplicate_check', true);
             if (geminiApiKey) processFormData.append('gemini_api_key', geminiApiKey);
             
             const processRes = await nodeApi.post('/tracker/process-excel', processFormData, {
@@ -739,35 +1162,56 @@ const Tracker = ({ embedded = false }) => {
             
             if (!isSuccess) {
               logError('[Tracker] File processing failed:', processRes.data);
-              toast.error("File processing failed. Please check your file and try again.");
+              toast.error("File processing failed. Please check your file and try again.", { id: fileStageToastId });
               setSubmitting(false);
               return;
             }
             
             log('[Tracker] File processed successfully, proceeding to add tracker');
-            toast.success("File processed successfully!");
+            toast.success("File processed successfully!", { id: fileStageToastId });
           } catch (processError) {
             logError('[Tracker] Error in process-excel:', processError);
             const errorMsg = processError?.response?.data?.message || processError?.message || "File processing failed.";
-            toast.error(filterApiErrorMessage(errorMsg));
+            toast.error(filterApiErrorMessage(errorMsg), { id: fileStageToastId });
             setSubmitting(false);
             return;
           }
         }
-        
-        // Now submit the tracker (only after successful file processing or if no file)
+
+        // Clock-out is done inside /tracker/add when the session should end.
+        // Do not clock out here first — a failed add would leave the agent clocked out with no tracker.
+        toast.loading(file ? "Saving tracker & uploading file…" : "Saving tracker…", {
+          id: fileStageToastId,
+        });
+
         const res = await api.post("/tracker/add", formData, {
           headers: {
             'Content-Type': 'multipart/form-data'
-          }
+          },
+          timeout: 120000,
         });
         
         if (res.data?.status === 201 || res.status === 201 || res.status === 200) {
           log('[Tracker] Tracker added successfully');
-          toast.success("Tracker added successfully!");
-          resetModalForm();
-          setShowModal(false);
+          toast.dismiss(fileStageToastId);
+          const sessionEnded = Boolean(res.data?.data?.session_ended ?? endingSession);
+          if (sessionEnded) {
+            toast.success("Tracker saved and clocked out");
+            setClockSession(null);
+            setShowSessionTrackersModal(false);
+            resetModalForm();
+            setShowModal(false);
+            loadSessionTrackers();
+          } else {
+            toast.success("Hourly tracker saved — still clocked in");
+            const kept = res.data?.data?.session;
+            if (kept) applyClockSession(kept);
+            clearHourlyFormFields();
+            setShowModal(true);
+            loadSessionTrackers();
+          }
           fetchTrackers();
+          loadDayUtilization();
         } else {
           logError('[Tracker] Unexpected response:', res.data);
           toast.error(res.data?.message || "Failed to add tracker.");
@@ -775,7 +1219,8 @@ const Tracker = ({ embedded = false }) => {
       } catch (err) {
         logError('[Tracker] Error submitting tracker:', err);
         const backendMsg = err?.response?.data?.message || err?.message || "Failed to add tracker.";
-        toast.error(filterApiErrorMessage(backendMsg));
+        // Replace any earlier "file processed successfully" toast with the actual failure reason
+        toast.error(filterApiErrorMessage(backendMsg), { id: 'tracker_file_stage' });
       } finally {
         setSubmitting(false);
       }
@@ -789,6 +1234,40 @@ const Tracker = ({ embedded = false }) => {
     return project?.tasks || [];
   }, [filterProject, projects]);
 
+  const projectSelectOptions = useMemo(() => {
+    const opts = projects.map((p) => ({
+      value: String(p.project_id),
+      label: p.project_name,
+    }));
+    if (
+      clockSession?.project_id &&
+      !opts.some((o) => o.value === String(clockSession.project_id))
+    ) {
+      opts.unshift({
+        value: String(clockSession.project_id),
+        label: clockSession.project_name || `Project #${clockSession.project_id}`,
+      });
+    }
+    return [{ value: "", label: "Select a project..." }, ...opts];
+  }, [projects, clockSession]);
+
+  const taskSelectOptions = useMemo(() => {
+    const opts = tasks.map((t) => ({
+      value: String(t.task_id),
+      label: t.task_name || t.label,
+    }));
+    if (
+      clockSession?.task_id &&
+      !opts.some((o) => o.value === String(clockSession.task_id))
+    ) {
+      opts.unshift({
+        value: String(clockSession.task_id),
+        label: clockSession.task_name || `Task #${clockSession.task_id}`,
+      });
+    }
+    return [{ value: "", label: "Select a task..." }, ...opts];
+  }, [tasks, clockSession]);
+
   // Lookup helpers
   const getProjectName = (id) => {
     const project = projects.find(p => String(p.project_id) === String(id));
@@ -801,16 +1280,21 @@ const Tracker = ({ embedded = false }) => {
     return task?.task_name || task?.label || "-";
   };
 
-  // Check if tracker entry is from today
-  const isToday = (dateTime) => {
-    if (!dateTime) return false;
-    const trackerDate = new Date(dateTime);
-    const today = new Date();
-    return (
-      trackerDate.getFullYear() === today.getFullYear() &&
-      trackerDate.getMonth() === today.getMonth() &&
-      trackerDate.getDate() === today.getDate()
-    );
+  const sameISTDay = (a, b) =>
+    a.year === b.year && a.month === b.month && a.day === b.day;
+
+  // Agents can delete a tracker on the day it was added. Night trackers added
+  // 00:00–09:00 are stored on the previous date, so they also count yesterday.
+  const canDeleteTracker = (tracker) => {
+    const trackerParts = getISTParts(tracker?.date_time);
+    const todayParts = getISTParts(new Date());
+    if (!trackerParts || !todayParts) return false;
+    if (sameISTDay(trackerParts, todayParts)) return true;
+
+    const isNight = String(tracker?.shift || "").trim().toUpperCase() === "NIGHT";
+    if (!isNight || trackerParts.hours >= 9) return false;
+    const yesterdayParts = getISTParts(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    return Boolean(yesterdayParts) && sameISTDay(trackerParts, yesterdayParts);
   };
 
   // Fetch tracker data with filters
@@ -878,36 +1362,16 @@ const Tracker = ({ embedded = false }) => {
   }, [user?.user_id, startDate, endDate, filterProject, filterTask]);
 
   // Format date and time
-  const formatDateTime = (dateTimeStr) => {
-    if (!dateTimeStr) return { date: '-', time: '' };
-    
-    try {
-      const date = new Date(dateTimeStr);
-      if (isNaN(date.getTime())) return { date: dateTimeStr, time: '' };
-      
-      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const day = date.getUTCDate();
-      const month = monthNames[date.getUTCMonth()];
-      const year = date.getUTCFullYear();
-      
-      let hours = date.getUTCHours();
-      const minutes = date.getUTCMinutes();
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12;
-      hours = hours ? hours : 12;
-      const minutesStr = String(minutes).padStart(2, '0');
-      
-      return {
-        date: `${day}/${month}/${year}`,
-        time: `${hours}:${minutesStr} ${ampm}`
-      };
-    } catch  {
-      return { date: dateTimeStr, time: '' };
-    }
-  };
+  const formatDateTime = (dateTimeStr) => formatISTDateTimeParts(dateTimeStr);
 
   // Handle delete
-  const handleDelete = (tracker_id) => setDeleteConfirm(tracker_id);
+  const handleDelete = (tracker_id) => {
+    if (trackerLocked) {
+      toast.error("Clock out of your current session before deleting a tracker");
+      return;
+    }
+    setDeleteConfirm(tracker_id);
+  };
   
   const confirmDelete = async () => {
     if (!deleteConfirm) return;
@@ -917,17 +1381,22 @@ const Tracker = ({ embedded = false }) => {
       setError("");
       
       log('[Tracker] Deleting tracker:', deleteConfirm);
-      await api.post("/tracker/delete", { tracker_id: deleteConfirm });
+      await api.post("/tracker/delete", {
+        tracker_id: deleteConfirm,
+        logged_in_user_id: user?.user_id,
+      });
       
       setTrackers(trackers.filter(t => t.tracker_id !== deleteConfirm));
       setDeleteConfirm(null);
       toast.success("Tracker deleted successfully!");
       log('[Tracker] Tracker deleted successfully');
+      loadDayUtilization();
     } catch (err) {
-      const errorMsg = "Delete failed. Please try again.";
+      const serverMsg = err?.response?.data?.message;
+      const errorMsg = serverMsg || "Delete failed. Please try again.";
       logError('[Tracker] Delete error:', err);
       setError(errorMsg);
-      toast.error("Failed to delete tracker.");
+      toast.error(serverMsg || "Failed to delete tracker.");
     } finally {
       setDeletingId(null);
     }
@@ -1002,105 +1471,13 @@ const Tracker = ({ embedded = false }) => {
     return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   };
 
-  const generateCalendar = (currentDate) => {
-    const date = currentDate ? new Date(currentDate) : new Date();
-    const year = date.getFullYear();
-    const month = date.getMonth();
-    
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const daysInMonth = lastDay.getDate();
-    const startingDayOfWeek = firstDay.getDay();
-    
-    return { year, month, daysInMonth, startingDayOfWeek };
-  };
-
-  const handleDateSelect = (name, dateValue) => {
-    if (name === 'start') {
-      setStartDate(dateValue);
-      setShowStartPicker(false);
-    } else if (name === 'end') {
-      setEndDate(dateValue);
-      setShowEndPicker(false);
-    }
-  };
-
-  const CustomDatePicker = ({ name, value, onSelect, show, onClose }) => {
-    const [viewDate, setViewDate] = useState(value || new Date().toISOString().split('T')[0]);
-    const { year, month, daysInMonth, startingDayOfWeek } = generateCalendar(viewDate);
-    
-    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-    const dayNames = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-
-    const handlePrevMonth = () => {
-      const newDate = new Date(year, month - 1, 1);
-      setViewDate(newDate.toISOString().split('T')[0]);
-    };
-
-    const handleNextMonth = () => {
-      const newDate = new Date(year, month + 1, 1);
-      setViewDate(newDate.toISOString().split('T')[0]);
-    };
-
-    if (!show) return null;
-
-    return (
-      <div className="absolute z-50 mt-1 bg-white rounded-lg shadow-xl border-2 border-blue-200 p-3 w-64">
-        <div className="flex items-center justify-between mb-3">
-          <button type="button" onClick={handlePrevMonth} className="p-1 hover:bg-slate-100 rounded">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
-          </button>
-          <span className="font-bold text-sm text-slate-800">{monthNames[month]} {year}</span>
-          <button type="button" onClick={handleNextMonth} className="p-1 hover:bg-slate-100 rounded">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-7 gap-1 mb-1">
-          {dayNames.map(day => (
-            <div key={day} className="text-center text-xs font-bold text-slate-600">{day}</div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-7 gap-1">
-          {Array.from({ length: startingDayOfWeek }).map((_, i) => (
-            <div key={`empty-${i}`} />
-          ))}
-          {Array.from({ length: daysInMonth }).map((_, i) => {
-            const day = i + 1;
-            const dateStr = formatToStorage(day, month + 1, year);
-            const isSelected = dateStr === value;
-            return (
-              <button
-                type="button"
-                key={day}
-                onClick={() => onSelect(name, dateStr)}
-                className={`text-xs p-1.5 rounded hover:bg-blue-100 transition-colors ${
-                  isSelected ? 'bg-blue-600 text-white font-bold' : 'text-slate-700'
-                }`}
-              >
-                {day}
-              </button>
-            );
-          })}
-        </div>
-
-        <button 
-          type="button"
-          onClick={onClose}
-          className="w-full mt-3 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-semibold text-xs"
-        >
-          Close
-        </button>
-      </div>
-    );
-  };
-
+  
+  
   const CustomDropdown = ({ options, value, onChange, placeholder, show, onClose, disabled }) => {
     if (!show || disabled) return null;
 
     return (
-      <div className="absolute z-50 mt-1 w-full bg-white rounded-lg shadow-xl border-2 border-blue-200 max-h-60 overflow-y-auto">
+      <div className="absolute z-[60] mt-1 bg-white rounded-lg shadow-xl border-2 border-blue-200 overflow-y-auto" style={{ width: '250px', height: '240px' }}>
         <div
           onClick={() => {
             onChange('');
@@ -1135,7 +1512,7 @@ const Tracker = ({ embedded = false }) => {
           >
             <div className="flex items-center gap-2">
               {String(value) === String(option.value) && (
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600 flex-shrink-0">
                   <polyline points="20 6 9 17 4 12"></polyline>
                 </svg>
               )}
@@ -1154,6 +1531,29 @@ const Tracker = ({ embedded = false }) => {
         <div className="bg-white rounded-2xl shadow-xl border border-blue-100 overflow-hidden">
           {/* Table Header */}
           <div className="bg-white border-b border-slate-200 p-6">
+            {reworkLocked && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+                <p className="text-sm text-amber-900 font-medium">
+                  You are clocked in on {reworkLock?.label || "rework/correction"}
+                  {reworkLock?.project_name ? ` · ${reworkLock.project_name}` : ""}.
+                  Tracker is locked until you upload the corrected file.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem("agent_billable_active_tab", "qc");
+                    } catch {
+                      /* ignore */
+                    }
+                    window.location.href = "/dashboard?tab=billable_report";
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                >
+                  Continue rework
+                </button>
+              </div>
+            )}
             <div className="flex items-center justify-between mb-6">
               <div className="flex items-center gap-4">
                 <div className="w-12 h-12 bg-blue-100 rounded-xl flex items-center justify-center">
@@ -1167,53 +1567,67 @@ const Tracker = ({ embedded = false }) => {
                   <p className="text-slate-600 text-sm font-medium mt-1 cursor-default">Logged in as <span className="font-semibold text-blue-600">{user?.user_name || user?.name || "-"}</span></p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
-                {/* Submission Window Status Indicator */}
-                <div className={`flex flex-col items-end gap-1 px-4 py-2 rounded-lg border-2 ${
-                  isSubmissionWindowOpen 
-                    ? 'bg-green-50 border-green-300' 
-                    : 'bg-red-50 border-red-300'
-                }`}>
-                  <div className="flex items-center gap-2">
-                    <div className={`w-2.5 h-2.5 rounded-full ${
-                      isSubmissionWindowOpen ? 'bg-green-500 animate-pulse' : 'bg-red-500'
-                    }`}></div>
-                    <span className={`text-xs font-bold uppercase tracking-wide ${
-                      isSubmissionWindowOpen ? 'text-green-700' : 'text-red-700'
-                    }`}>
-                      {isSubmissionWindowOpen ? 'Window Open' : 'Window Closed'}
+              <div className="flex items-center gap-3 flex-wrap justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadDayUtilization();
+                    setShowUtilizationModal(true);
+                  }}
+                  className="inline-flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 border-blue-200 bg-blue-50 hover:bg-blue-100 text-left shadow-sm transition-all"
+                  title="Open today’s hours breakdown"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-white border border-blue-200 flex items-center justify-center shrink-0">
+                    <Clock className="w-5 h-5 text-blue-600" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                      Today’s hours
                     </span>
-                  </div>
-                  <div className="text-xs font-semibold text-slate-600">
-                    {isSubmissionWindowOpen ? (
-                      <>Closes in: <span className="text-red-600">{timeRemaining}</span></>
-                    ) : (
-                      <>Opens at: <span className="text-green-600">{nextWindowTime}</span></>
-                    )}
-                  </div>
-                </div>
+                    <span className="block text-sm font-extrabold tabular-nums text-slate-900 leading-tight">
+                      {formatDurationLabel({
+                        minutes: dayUtilization?.used_minutes,
+                        hours: dayUtilization?.used_hours,
+                        label: dayUtilization?.used_label,
+                      })}
+                      <span className="text-slate-500 font-semibold">
+                        {" "}/ {Number(dayUtilization?.target_hours || 9)}h
+                      </span>
+                    </span>
+                    <span className="block text-[11px] font-semibold text-slate-500">
+                      {formatDurationLabel({
+                        minutes: dayUtilization?.remaining_minutes,
+                        hours: dayUtilization?.remaining_hours,
+                        label: dayUtilization?.remaining_label,
+                      })}{" "}
+                      left · view breakdown
+                    </span>
+                  </span>
+                </button>
 
                 <button
                   onClick={() => {
-                    // Timer validation commented out - modal is now always accessible
-                    // if (isSubmissionWindowOpen) {
-                      setShowModal(true);
-                    // } else {
-                    //   toast.error(`Tracker submissions are only allowed in the first 15 minutes of each hour. Next window opens at ${nextWindowTime}`, {
-                    //     duration: 5000,
-                    //     icon: '⏰'
-                    //   });
-                    // }
+                    if (reworkLocked) {
+                      toast.error("Finish your rework/correction upload before Tracker work");
+                      window.location.href = "/dashboard?tab=billable_report";
+                      return;
+                    }
+                    setShowModal(true);
                   }}
-                  // disabled={!isSubmissionWindowOpen}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-bold text-sm shadow-lg hover:shadow-xl transition-all duration-200 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white transform hover:scale-105 cursor-pointer"
-                  title="Add new tracker"
+                  title={
+                    reworkLocked
+                      ? "Finish rework/correction first"
+                      : trackerLocked
+                        ? "Finish the clocked-in session first"
+                        : "Add new tracker"
+                  }
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19"></line>
                     <line x1="5" y1="12" x2="19" y2="12"></line>
                   </svg>
-                  Add Tracker
+                  {reworkLocked ? "Rework in progress" : trackerLocked ? "Continue session" : "Add Tracker"}
                 </button>
                 <button
                   onClick={handleExportToExcel}
@@ -1228,84 +1642,28 @@ const Tracker = ({ embedded = false }) => {
             </div>
 
             {/* Filters */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {/* Date From */}
-              <div className="relative space-y-2">
-                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1 flex items-center gap-1.5">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
-                    <rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect>
-                    <line x1="16" x2="16" y1="2" y2="6"></line>
-                    <line x1="8" x2="8" y1="2" y2="6"></line>
-                    <line x1="3" x2="21" y1="10" y2="10"></line>
-                  </svg>
-                  Date From
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowStartPicker(!showStartPicker);
-                    setShowEndPicker(false);
-                  }}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-lg px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all text-left flex items-center justify-between"
-                >
-                  <span>{startDate ? new Date(startDate).toLocaleDateString('en-GB') : 'Select date'}</span>
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
-                    <rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect>
-                    <line x1="16" x2="16" y1="2" y2="6"></line>
-                    <line x1="8" x2="8" y1="2" y2="6"></line>
-                    <line x1="3" x2="21" y1="10" y2="10"></line>
-                  </svg>
-                </button>
-                <CustomDatePicker 
-                  name="start" 
-                  value={startDate} 
-                  onSelect={handleDateSelect} 
-                  show={showStartPicker} 
-                  onClose={() => setShowStartPicker(false)} 
-                />
-              </div>
-
-              {/* Date To */}
-              <div className="relative space-y-2">
-                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1 flex items-center gap-1.5">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
-                    <rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect>
-                    <line x1="16" x2="16" y1="2" y2="6"></line>
-                    <line x1="8" x2="8" y1="2" y2="6"></line>
-                    <line x1="3" x2="21" y1="10" y2="10"></line>
-                  </svg>
-                  Date To
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowEndPicker(!showEndPicker);
-                    setShowStartPicker(false);
-                  }}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-lg px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all text-left flex items-center justify-between"
-                >
-                  <span>{endDate ? new Date(endDate).toLocaleDateString('en-GB') : 'Select date'}</span>
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
-                    <rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect>
-                    <line x1="16" x2="16" y1="2" y2="6"></line>
-                    <line x1="8" x2="8" y1="2" y2="6"></line>
-                    <line x1="3" x2="21" y1="10" y2="10"></line>
-                  </svg>
-                </button>
-                <CustomDatePicker 
-                  name="end" 
-                  value={endDate} 
-                  onSelect={handleDateSelect} 
-                  show={showEndPicker} 
-                  onClose={() => setShowEndPicker(false)} 
+            <div className="flex flex-wrap items-end gap-3 mb-4">
+              {/* Date Range Picker - Adjusted for 2-dropdown layout */}
+              <div className="relative">
+                <DateRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  onStartDateChange={setStartDate}
+                  onEndDateChange={setEndDate}
+                  label=""
+                  description={null}
+                  showClearButton={false}
+                  compact={true}
+                  fieldWidth="320px"
+                  noWrapper={true}
                 />
               </div>
 
               {/* Project Filter */}
-              <div className="relative space-y-2">
-                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1 flex items-center gap-1.5">
+              <div style={{ width: '250px' }}>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1">
                   <Briefcase className="w-3.5 h-3.5 text-blue-600" />
-                  Project
+                  PROJECT
                 </label>
                 <button
                   type="button"
@@ -1313,11 +1671,13 @@ const Tracker = ({ embedded = false }) => {
                     setShowProjectDropdown(!showProjectDropdown);
                     setShowTaskDropdown(false);
                   }}
-                  className={`w-full bg-slate-50 border border-slate-300 rounded-lg px-4 py-2.5 text-sm font-medium hover:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all text-left flex items-center justify-between ${
+                  onMouseEnter={() => setProjectTooltip(true)}
+                  onMouseLeave={() => setProjectTooltip(false)}
+                  className={`w-full bg-slate-50 border border-slate-300 rounded-lg px-4 py-2.5 text-sm font-medium hover:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all text-left flex items-center justify-between relative ${
                     filterProject ? 'text-slate-700' : 'text-slate-500'
                   }`}
                 >
-                  <span className={filterProject ? 'text-slate-700' : 'text-slate-500'}>
+                  <span className={`${filterProject ? 'text-slate-700' : 'text-slate-500'} truncate`}>
                     {filterProject 
                       ? projects.find(p => String(p.project_id) === String(filterProject))?.project_name || 'All Projects'
                       : 'All Projects'
@@ -1326,6 +1686,17 @@ const Tracker = ({ embedded = false }) => {
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-blue-600 transition-transform ${showProjectDropdown ? 'rotate-180' : ''}`}>
                     <polyline points="6 9 12 15 18 9"></polyline>
                   </svg>
+                  {projectTooltip && filterProject && (
+                    <div 
+                      className="absolute z-[9999] left-0 top-full mt-0.5 bg-white rounded-lg shadow-xl border-2 border-blue-200 p-3 min-w-full max-w-md"
+                      onMouseEnter={() => setProjectTooltip(true)}
+                      onMouseLeave={() => setProjectTooltip(false)}
+                    >
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-100 text-blue-700 rounded-md text-xs font-medium border border-blue-200">
+                        {projects.find(p => String(p.project_id) === String(filterProject))?.project_name || 'All Projects'}
+                      </span>
+                    </div>
+                  )}
                 </button>
                 <CustomDropdown
                   options={projects.map(p => ({ value: p.project_id, label: p.project_name }))}
@@ -1341,10 +1712,10 @@ const Tracker = ({ embedded = false }) => {
               </div>
 
               {/* Task Filter */}
-              <div className="relative space-y-2">
-                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1 flex items-center gap-1.5">
+              <div style={{ width: '250px' }}>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1">
                   <ListChecks className="w-3.5 h-3.5 text-blue-600" />
-                  Task
+                  TASK
                 </label>
                 <button
                   type="button"
@@ -1352,12 +1723,14 @@ const Tracker = ({ embedded = false }) => {
                     setShowTaskDropdown(!showTaskDropdown);
                     setShowProjectDropdown(false);
                   }}
+                  onMouseEnter={() => setTaskTooltip(true)}
+                  onMouseLeave={() => setTaskTooltip(false)}
                   disabled={!filterProject}
-                  className={`w-full bg-slate-50 border border-slate-300 rounded-lg px-4 py-2.5 text-sm font-medium hover:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all text-left flex items-center justify-between disabled:opacity-50 disabled:cursor-not-allowed ${
+                  className={`w-full bg-slate-50 border border-slate-300 rounded-lg px-4 py-2.5 text-sm font-medium hover:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all text-left flex items-center justify-between disabled:opacity-50 disabled:cursor-not-allowed relative ${
                     filterTask ? 'text-slate-700' : 'text-slate-500'
                   }`}
                 >
-                  <span className={filterTask ? 'text-slate-700' : 'text-slate-500'}>
+                  <span className={`${filterTask ? 'text-slate-700' : 'text-slate-500'} truncate`}>
                     {filterTask 
                       ? availableFilterTasks.find(t => String(t.task_id) === String(filterTask))?.label || 'All Tasks'
                       : 'All Tasks'
@@ -1366,6 +1739,17 @@ const Tracker = ({ embedded = false }) => {
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-blue-600 transition-transform ${showTaskDropdown ? 'rotate-180' : ''}`}>
                     <polyline points="6 9 12 15 18 9"></polyline>
                   </svg>
+                  {taskTooltip && filterTask && (
+                    <div 
+                      className="absolute z-[9999] left-0 top-full mt-0.5 bg-white rounded-lg shadow-xl border-2 border-blue-200 p-3 min-w-full max-w-md"
+                      onMouseEnter={() => setTaskTooltip(true)}
+                      onMouseLeave={() => setTaskTooltip(false)}
+                    >
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-100 text-blue-700 rounded-md text-xs font-medium border border-blue-200">
+                        {availableFilterTasks.find(t => String(t.task_id) === String(filterTask))?.label || 'All Tasks'}
+                      </span>
+                    </div>
+                  )}
                 </button>
                 <CustomDropdown
                   options={availableFilterTasks.map(t => ({ value: t.task_id, label: t.label }))}
@@ -1423,12 +1807,13 @@ const Tracker = ({ embedded = false }) => {
                   <col style={{ width: '13%' }}/>
                   <col style={{ width: '13%' }}/>
                   <col style={{ width: '8%' }}/>
-                  <col style={{ width: '10%' }}/>
-                  <col style={{ width: '10%' }}/>
-                  <col style={{ width: '10%' }}/>
-                  <col style={{ width: '7%' }}/>
+                  <col style={{ width: '9%' }}/>
+                  <col style={{ width: '9%' }}/>
                   <col style={{ width: '8%' }}/>
                   <col style={{ width: '9%' }}/>
+                  <col style={{ width: '6%' }}/>
+                  <col style={{ width: '8%' }}/>
+                  <col style={{ width: '8%' }}/>
                 </colgroup>
                 <thead className="bg-gradient-to-r from-blue-600 to-blue-700 sticky top-0 z-10">
                   <tr>
@@ -1438,6 +1823,7 @@ const Tracker = ({ embedded = false }) => {
                     <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">Shift</th>
                     <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Per Hour Target</th>
                     <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Production</th>
+                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Worked Hours</th>
                     <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Billable Hours</th>
                     <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">Notes</th>
                     <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">Task File</th>
@@ -1447,7 +1833,7 @@ const Tracker = ({ embedded = false }) => {
                 <tbody className="divide-y divide-slate-200">
                   {loading ? (
                     <tr>
-                      <td colSpan={10} className="text-center py-20">
+                      <td colSpan={11} className="text-center py-20">
                         <div className="flex flex-col items-center gap-3">
                           <div className="w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin"></div>
                           <span className="font-semibold text-slate-600">Loading trackers...</span>
@@ -1456,7 +1842,7 @@ const Tracker = ({ embedded = false }) => {
                     </tr>
                   ) : trackers.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="text-center py-20">
+                      <td colSpan={11} className="text-center py-20">
                         <div className="flex flex-col items-center gap-2">
                           <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-300">
                             <circle cx="12" cy="12" r="10"/>
@@ -1499,6 +1885,14 @@ const Tracker = ({ embedded = false }) => {
                         {tracker.production !== null && tracker.production !== undefined
                           ? Number(tracker.production).toFixed(2)
                           : '0.00'}
+                      </td>
+                      <td className="px-5 py-4 align-middle text-slate-700 font-semibold">
+                        {tracker.worked_minutes != null || tracker.worked_hours != null
+                          ? formatDurationLabel({
+                              minutes: tracker.worked_minutes,
+                              hours: tracker.worked_hours,
+                            })
+                          : "—"}
                       </td>
                       <td className="px-5 py-4 align-middle text-slate-700 font-semibold">
                         {tracker.billable_hours !== null && tracker.billable_hours !== undefined
@@ -1552,10 +1946,10 @@ const Tracker = ({ embedded = false }) => {
                         )}
                       </td>
                       <td className="px-5 py-4 align-middle text-center">
-                        {isToday(tracker.date_time) ? (
+                        {canDeleteTracker(tracker) ? (
                           <button
                             onClick={() => handleDelete(tracker.tracker_id)}
-                            disabled={deletingId === tracker.tracker_id}
+                            disabled={deletingId === tracker.tracker_id || trackerLocked}
                             className="inline-flex items-center justify-center text-red-600 hover:text-white hover:bg-red-600 transition-all bg-red-50 rounded-lg p-2 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                             title="Delete Tracker"
                             aria-label="Delete Tracker"
@@ -1600,44 +1994,332 @@ const Tracker = ({ embedded = false }) => {
           </div>
         )}
 
+        {/* Today's hours utilization — separate modal opened from header chip */}
+        {showUtilizationModal && (
+          <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col">
+              <div className="shrink-0 px-6 py-4 border-b border-slate-200 flex items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <Clock className="w-5 h-5 text-blue-600" />
+                    Today’s hours
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Clocked time for {dayUtilization?.date || formatISTDateMedium(entryDate)} (IST)
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-2xl font-extrabold tabular-nums text-slate-900">
+                    {formatDurationLabel({
+                      minutes: dayUtilization?.used_minutes,
+                      hours: dayUtilization?.used_hours,
+                      label: dayUtilization?.used_label,
+                    })}
+                    <span className="text-base font-semibold text-slate-500">
+                      {" "}/ {Number(dayUtilization?.target_hours || 9)}h
+                    </span>
+                  </p>
+                  <p className="text-xs font-semibold text-slate-500">
+                    {formatDurationLabel({
+                      minutes: dayUtilization?.remaining_minutes,
+                      hours: dayUtilization?.remaining_hours,
+                      label: dayUtilization?.remaining_label,
+                    })}{" "}
+                    remaining
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUtilizationModal(false)}
+                  className="w-9 h-9 rounded-lg text-slate-500 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                  title="Close"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
+                {(dayUtilization?.rows || []).length === 0 ? (
+                  <p className="text-sm text-slate-500">No clocked hours yet today. Clock in to start.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2 pr-4 font-semibold">Type</th>
+                          <th className="py-2 pr-4 font-semibold">Project</th>
+                          <th className="py-2 pr-4 font-semibold">Task</th>
+                          <th className="py-2 pr-4 font-semibold">Hours</th>
+                          <th className="py-2 font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(dayUtilization?.rows || []).map((row, idx) => (
+                          <tr key={`${row.kind || "prod"}-${row.project_id}-${row.task_id}-${idx}`} className="border-b border-slate-100">
+                            <td className="py-2.5 pr-4">
+                              <span
+                                className={`text-xs font-semibold rounded-full px-2 py-0.5 border ${
+                                  row.kind === "rework"
+                                    ? "text-amber-800 bg-amber-50 border-amber-200"
+                                    : row.kind === "correction"
+                                      ? "text-indigo-800 bg-indigo-50 border-indigo-200"
+                                      : "text-slate-700 bg-slate-50 border-slate-200"
+                                }`}
+                              >
+                                {row.label || (row.kind === "rework" ? "Rework" : row.kind === "correction" ? "Correction" : "Production")}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-800">{row.project_name || "-"}</td>
+                            <td className="py-2.5 pr-4 text-slate-700">{row.task_name || "-"}</td>
+                            <td className="py-2.5 pr-4 font-semibold tabular-nums text-slate-900">
+                              {formatDurationLabel({
+                                minutes: row.worked_minutes,
+                                hours: row.worked_hours,
+                                label: row.duration_label,
+                              })}
+                            </td>
+                            <td className="py-2.5">
+                              {row.is_open ? (
+                                <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
+                                  In progress
+                                </span>
+                              ) : (
+                                <span className="text-xs font-semibold text-slate-600">Done</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 px-6 py-3 border-t border-slate-200 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowUtilizationModal(false)}
+                  className="px-5 py-2.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold text-sm"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Full-day tracker list quick popup */}
+        {showSessionTrackersModal && (
+          <div className="fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
+              <div className="shrink-0 px-6 py-4 border-b border-slate-200 flex items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <ListChecks className="w-5 h-5 text-emerald-600" />
+                    Today’s trackers
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    All trackers you added today ({formatISTDateMedium(entryDate)}, IST)
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-2xl font-extrabold tabular-nums text-slate-900">
+                    {sessionTrackersLoading ? "…" : sessionTrackers.length}
+                  </p>
+                  <p className="text-xs font-semibold text-slate-500">
+                    tracker{sessionTrackers.length !== 1 ? "s" : ""} · prod{" "}
+                    {sessionTrackers
+                      .reduce((sum, t) => sum + (Number(t.production) || 0), 0)
+                      .toFixed(2)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSessionTrackersModal(false)}
+                  className="w-9 h-9 rounded-lg text-slate-500 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                  title="Close"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
+                {sessionTrackersLoading ? (
+                  <p className="text-sm text-slate-500">Loading today’s trackers…</p>
+                ) : sessionTrackers.length === 0 ? (
+                  <p className="text-sm text-slate-500">
+                    No trackers saved today yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2 pr-4 font-semibold">#</th>
+                          <th className="py-2 pr-4 font-semibold">Time</th>
+                          <th className="py-2 pr-4 font-semibold">Project</th>
+                          <th className="py-2 pr-4 font-semibold">Task</th>
+                          <th className="py-2 pr-4 font-semibold">Production</th>
+                          <th className="py-2 pr-4 font-semibold">File</th>
+                          <th className="py-2 font-semibold">Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sessionTrackers.map((row, idx) => (
+                          <tr key={row.tracker_id || idx} className="border-b border-slate-100">
+                            <td className="py-2.5 pr-4 font-semibold text-slate-700">
+                              {sessionTrackers.length - idx}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-800 whitespace-nowrap">
+                              {(() => {
+                                // Use date_time only — updated_date can differ after edits/uploads
+                                // and was showing a different clock time than Tracker Report.
+                                const when = formatISTDateTimeParts(row.date_time);
+                                return (
+                                  <span className="inline-flex flex-col leading-tight">
+                                    <span className="font-semibold">{when.date}</span>
+                                    <span className="text-xs text-slate-500">{when.time}</span>
+                                  </span>
+                                );
+                              })()}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-800">{row.project_name || "—"}</td>
+                            <td className="py-2.5 pr-4 text-slate-700">{row.task_name || "—"}</td>
+                            <td className="py-2.5 pr-4 font-semibold tabular-nums text-emerald-800">
+                              {row.production != null ? Number(row.production).toFixed(2) : "—"}
+                            </td>
+                            <td className="py-2.5 pr-4">
+                              {row.tracker_file ? (
+                                <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
+                                  Yes
+                                </span>
+                              ) : (
+                                <span className="text-xs font-semibold text-slate-500">No</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 text-slate-600 max-w-[220px] truncate" title={row.notes || ""}>
+                              {row.notes || "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 px-6 py-3 border-t border-slate-200 flex justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => loadSessionTrackers()}
+                  disabled={sessionTrackersLoading}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${sessionTrackersLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSessionTrackersModal(false)}
+                  className="px-5 py-2.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold text-sm"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Add Tracker Modal */}
         {showModal && (
-          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-start justify-center z-50 p-4 overflow-y-auto">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl transform transition-all my-8 animate-fade-in max-h-[calc(100vh-4rem)] flex flex-col">
-              {/* Modal Header */}
-              <div className="bg-gradient-to-r from-blue-600 to-blue-700 px-6 py-2.5 rounded-t-2xl flex-shrink-0">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm">
-                      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-white">
-                        <path d="M12 20h9"></path>
-                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
-                      </svg>
+          <div className="fixed inset-0 z-50 bg-slate-900/40">
+            <div className="absolute inset-0 bg-white flex flex-col">
+              <div className="shrink-0 h-16 px-6 border-b border-slate-200 flex items-center gap-6 bg-white">
+                  <div className="min-w-[140px]">
+                    <h2 className="text-xl font-bold text-slate-900 leading-tight">Add Tracker</h2>
+                    <p className="text-xs text-slate-500">
+                      {noFileClock
+                        ? `${formatISTDateMedium(entryDate)} · Training / Sample — clock in, submit without file OK`
+                        : `${formatISTDateMedium(entryDate)} · hourly without file · file + Submit clocks out`}
+                    </p>
+                  </div>
+                  <div className="flex-1 flex items-center justify-between gap-4 rounded-xl bg-slate-50 border border-slate-200 px-4 h-11">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${isClockedIn ? "bg-green-500 animate-pulse" : isClockedOut ? "bg-amber-500" : "bg-slate-300"}`} />
+                      <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        {isClockedIn ? "Clocked in" : isClockedOut ? "Clocked out" : "Idle"}
+                      </span>
+                      <span className="text-xl font-bold tabular-nums text-slate-900">{clockElapsedLabel()}</span>
+                      {(isClockedIn || isClockedOut) && sessionDuration.minutes >= 0 && (
+                        <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 whitespace-nowrap">
+                          this session: {sessionDuration.label}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={openSessionTrackersModal}
+                        className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5 whitespace-nowrap hover:bg-emerald-100"
+                        title="View today’s tracker list"
+                      >
+                        {sessionTrackersLoading ? "…" : sessionTrackers.length} today
+                      </button>
                     </div>
-                    <div>
-                      <h2 className="text-2xl font-bold text-white tracking-tight">Add New Tracker</h2>
-                      <p className="text-blue-100 text-sm font-medium mt-1">{new Date(entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</p>
-                    </div>
+                    <div className="flex items-center gap-2">
+                      {noFileClock && (
+                        <span className="text-xs font-semibold text-slate-600 hidden sm:inline">
+                          No file needed to finish
+                        </span>
+                      )}
+                      {import.meta.env.DEV && isClockedIn && (
+                        <div className="flex items-center gap-1 mr-1">
+                          <span className="text-[10px] font-bold uppercase text-violet-700">Test</span>
+                          {[
+                            [70, "1h10"],
+                            [150, "2h30"],
+                            [165, "2h45"],
+                            [185, "3h05"],
+                            [240, "4h"],
+                          ].map(([minutes, label]) => (
+                            <button
+                              key={label}
+                              type="button"
+                              onClick={() => handleTestElapsed(minutes)}
+                              disabled={clockBusy}
+                              className="px-1.5 h-7 rounded-md border border-violet-200 bg-violet-50 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40"
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    <button
+                        type="button"
+                        onClick={handleClockIn}
+                        disabled={clockBusy || isClockedIn || isClockedOut || reworkLocked}
+                        className="px-4 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        {clockBusy && !isClockedIn ? "Starting…" : reworkLocked ? "Rework locked" : "Clock in"}
+                      </button>
+                      </div>
                   </div>
                   <button
-                    onClick={() => {
-                      setShowModal(false);
-                      resetModalForm();
-                    }}
-                    className="w-10 h-10 flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 transition-all border border-white/20 group"
+                    onClick={tryCloseTrackerModal}
+                    className="w-10 h-10 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                    title={sessionMustFinish ? "Finish production and file submit first" : "Close"}
                   >
-                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-white">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <line x1="18" y1="6" x2="6" y2="18"></line>
                       <line x1="6" y1="6" x2="18" y2="18"></line>
                     </svg>
                   </button>
-                </div>
               </div>
 
-              {/* Modal Body */}
-              <div className="overflow-y-auto flex-1">
-                <form className="p-4" onSubmit={handleSubmit}>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+              <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2">
+                <form className="min-h-0 h-full overflow-hidden bg-white flex flex-col" onSubmit={handleSubmit}>
+                  <div className="flex-1 min-h-0 overflow-y-auto p-6 lg:p-8">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5">
                   {/* Project Selection */}
                   <div className="space-y-2">
                     <label className="flex items-center gap-2 text-sm font-bold text-slate-700 uppercase tracking-wide">
@@ -1653,16 +2335,14 @@ const Tracker = ({ embedded = false }) => {
                     <SearchableSelect
                       value={selectedProject}
                       onChange={(value) => {
+                        if (isClockedIn || isClockedOut) return;
                         setSelectedProject(value);
                         handleBlur('selectedProject');
                       }}
-                      options={[
-                        { value: '', label: 'Select a project...' },
-                        ...projects.map(p => ({ value: String(p.project_id), label: p.project_name }))
-                      ]}
+                      options={projectSelectOptions}
                       icon={Briefcase}
                       placeholder="Select a project..."
-                      disabled={loadingProjects}
+                      disabled={loadingProjects || isClockedIn || isClockedOut}
                     />
                     {touched.selectedProject && errors.selectedProject && (
                       <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
@@ -1690,6 +2370,7 @@ const Tracker = ({ embedded = false }) => {
                     <SearchableSelect
                       value={selectedTask}
                       onChange={(value) => {
+                        if (isClockedIn || isClockedOut) return;
                         const taskValue = String(value);
                         setSelectedTask(taskValue);
                         handleBlur('selectedTask');
@@ -1697,21 +2378,21 @@ const Tracker = ({ embedded = false }) => {
                         setTimeout(() => {
                           const project = projects.find(p => String(p.project_id) === String(selectedProject));
                           const task = project?.tasks?.find(t => String(t.task_id) === String(taskValue));
-                          if (task && user?.user_tenure) {
-                            const calculated = Number(task.task_target) * Number(user.user_tenure);
-                            setBaseTarget(calculated.toFixed(2));
+                          if (task) {
+                            let tenure = Number(user?.user_tenure ?? user?.tenure) || 1;
+                            if (tenure < 1) tenure = 1;
+                            const taskTarget =
+                              Number(task.task_target ?? task.per_hour_target ?? task.target ?? 0) || 0;
+                            setBaseTarget((taskTarget * tenure).toFixed(2));
                           } else {
                             setBaseTarget("");
                           }
                         }, 0);
                       }}
-                      options={[
-                        { value: '', label: 'Select a task...' },
-                        ...tasks.map(t => ({ value: String(t.task_id), label: t.task_name || t.label }))
-                      ]}
+                      options={taskSelectOptions}
                       icon={ListChecks}
                       placeholder="Select a task..."
-                      disabled={!selectedProject || loadingTasks}
+                      disabled={!selectedProject || loadingTasks || isClockedIn || isClockedOut}
                     />
                     {touched.selectedTask && errors.selectedTask && (
                       <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
@@ -1724,7 +2405,6 @@ const Tracker = ({ embedded = false }) => {
                       </p>
                     )}
                   </div>
-
                   {/* Shift Selection */}
                   <div className="space-y-2">
                     <label className="flex items-center gap-2 text-sm font-bold text-slate-700 uppercase tracking-wide">
@@ -1738,6 +2418,7 @@ const Tracker = ({ embedded = false }) => {
                     <SearchableSelect
                       value={shiftType}
                       onChange={(value) => {
+                        shiftChosenByUserRef.current = true;
                         setShiftType(value);
                         handleBlur('shiftType');
                       }}
@@ -1747,7 +2428,7 @@ const Tracker = ({ embedded = false }) => {
                       ]}
                       icon={Clock}
                       placeholder="Select shift..."
-                      disabled={false}
+                      disabled={isClockedIn || isClockedOut}
                     />
                     {touched.shiftType && errors.shiftType && (
                       <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
@@ -1769,7 +2450,7 @@ const Tracker = ({ embedded = false }) => {
                         <circle cx="12" cy="12" r="6"></circle>
                         <circle cx="12" cy="12" r="2"></circle>
                       </svg>
-                      Base Target
+                      Per hour target
                       <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
@@ -1781,6 +2462,12 @@ const Tracker = ({ embedded = false }) => {
                         <span>{baseTargetLoading ? 'Calculating...' : (baseTarget ? Number(baseTarget).toFixed(2) : '—')}</span>
                       </div>
                     </div>
+                    {sessionDuration.minutes > 0 && hourlyTarget > 0 && (
+                      <p className="text-xs text-slate-500">
+                        Expected production for this {sessionDuration.label} session:{" "}
+                        <span className="font-semibold text-slate-700">{sessionExpectedProduction.toFixed(2)}</span>
+                      </p>
+                    )}
                     {touched.baseTarget && errors.baseTarget && (
                       <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1816,6 +2503,7 @@ const Tracker = ({ embedded = false }) => {
                             : 'border-slate-300 focus:border-blue-500 focus:ring-blue-100'
                         }`}
                         value={productionTarget}
+                        disabled={!sessionReady}
                         onChange={e => setProductionTarget(e.target.value)}
                         onBlur={(e) => {
                           handleBlur('productionTarget');
@@ -1825,9 +2513,15 @@ const Tracker = ({ embedded = false }) => {
                             setProductionTarget(parseFloat(value).toFixed(2));
                           }
                         }}
-                        placeholder="Enter production"
+                        placeholder={sessionExpectedProduction ? `Total for this file, e.g. ${sessionExpectedProduction.toFixed(2)}` : "Enter production"}
                       />
                     </div>
+                    {hourlyTarget > 0 && hasProduction && (
+                      <p className="text-xs text-slate-500">
+                        This file ≈ <span className="font-semibold text-slate-700">{sessionPreviewBillable.toFixed(2)} billable hours</span>
+                        {sessionDuration.minutes > 0 ? ` · clocked ${sessionDuration.label}` : ""}
+                      </p>
+                    )}
                     {touched.productionTarget && errors.productionTarget && (
                       <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1841,8 +2535,7 @@ const Tracker = ({ embedded = false }) => {
                   </div>
                 </div>
 
-                {/* Notes Section - Spans 3 columns */}
-                <div className="space-y-2 md:col-span-3">
+                <div className="space-y-2 md:col-span-2 mt-1">
                   <label className="flex items-center justify-between text-sm font-bold text-slate-700 uppercase tracking-wide">
                     <span className="flex items-center gap-2">
                       <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
@@ -1872,8 +2565,7 @@ const Tracker = ({ embedded = false }) => {
                   </div>
                 </div>
 
-                {/* File Upload Section */}
-                <div className="mb-3 md:col-span-3">
+                <div className="md:col-span-2">
                   <label className="flex items-center gap-2 text-sm font-bold text-slate-700 uppercase tracking-wide mb-2">
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
                       <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path>
@@ -1882,8 +2574,8 @@ const Tracker = ({ embedded = false }) => {
                     Project Files
                   </label>
                   <div
-                    onClick={() => !isUploading && document.getElementById('modal-file-upload').click()}
-                    className={`relative border-2 border-dashed rounded-lg px-3 py-3 text-center transition-all ${!isUploading ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'} group ${
+                    onClick={() => !isUploading && sessionReady && document.getElementById('modal-file-upload').click()}
+                    className={`relative border-2 border-dashed rounded-xl px-4 py-6 text-center transition-all overflow-hidden ${!isUploading && sessionReady ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'} group ${
                       fileError 
                         ? 'border-red-300 bg-red-50/30 hover:border-red-400' 
                         : 'border-slate-300 hover:border-blue-400 hover:bg-blue-50/50'
@@ -1918,9 +2610,9 @@ const Tracker = ({ embedded = false }) => {
                           </svg>
                         </div>
                         <div>
-                          <p className="text-xs font-semibold text-slate-700">
+                          <p className="text-sm font-semibold text-slate-700 break-all px-4">
                             {file ? (
-                              <span className="text-blue-600">{file.name}</span>
+                              <span className="text-blue-700">{file.name}</span>
                             ) : (
                               <>Click to upload <span className="text-blue-600">or drag and drop</span></>
                             )}
@@ -2209,19 +2901,27 @@ const Tracker = ({ embedded = false }) => {
                     </p>
                   )}
                 </div>
+                  </div>
 
-                {/* Modal Actions */}
-                <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
+                <div className="shrink-0 px-6 lg:px-8 py-4 bg-white border-t border-slate-200 flex items-center justify-end gap-3">
+                  {!sessionMustFinish && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowModal(false);
-                      resetModalForm();
-                    }}
+                    onClick={tryCloseTrackerModal}
                     className="px-6 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-sm rounded-lg transition-all duration-200"
                   >
                     Cancel
                   </button>
+                  )}
+                  {sessionMustFinish && (
+                    <p className="text-sm text-slate-600 mr-auto">
+                      {isClockedIn
+                        ? noFileClock
+                          ? "Submit with production to clock out (file optional)."
+                          : "Submit hourly without a file anytime. Upload a file and Submit to clock out."
+                        : "Submit the tracker. This screen stays open until the session is saved."}
+                    </p>
+                  )}
                   
                   {/* Submit button - Show when: no file uploaded OR validation requirements met */}
                   {(!file || (
@@ -2233,16 +2933,17 @@ const Tracker = ({ embedded = false }) => {
                   )) && (
                     <button
                       type="submit"
-                      // disabled={submitting || isUploading || !isSubmissionWindowOpen}
-                      disabled={submitting || isUploading}
-                      // className={`px-8 py-3 font-bold text-sm rounded-lg shadow-lg transition-all duration-200 flex items-center gap-2 ${
-                      //   !isSubmissionWindowOpen
-                      //     ? 'bg-gray-400 text-gray-200 cursor-not-allowed'
-                      //     : 'bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed'
-                      // }`}
+                      disabled={submitting || isUploading || !canSubmitTracker}
                       className="px-8 py-3 font-bold text-sm rounded-lg shadow-lg transition-all duration-200 flex items-center gap-2 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
-                      // title={!isSubmissionWindowOpen ? `Submissions only allowed in first 15 minutes of each hour. Next window: ${nextWindowTime}` : ''}
-                      title="Submit tracker entry"
+                      title={
+                        !sessionReady
+                          ? "Clock in first"
+                          : !hasProduction
+                            ? "Add production first"
+                            : willEndSessionOnSubmit
+                              ? "Save tracker and clock out"
+                              : "Save hourly tracker (stay clocked in)"
+                      }
                     >
                       {submitting ? (
                         <>
@@ -2257,17 +2958,27 @@ const Tracker = ({ embedded = false }) => {
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <polyline points="20 6 9 17 4 12"></polyline>
                           </svg>
-                          Submit Entry
+                          {willEndSessionOnSubmit ? "Submit & clock out" : "Submit (stay clocked in)"}
                         </>
                       )}
                     </button>
                   )}
                 </div>
               </form>
+                <aside className="min-h-[50vh] lg:min-h-0 lg:h-full border-t lg:border-t-0 lg:border-l border-slate-200 bg-[#f7f5f0] overflow-hidden">
+                  <TaskSopViewer taskId={selectedTask} userId={user?.user_id} className="h-full" />
+                </aside>
               </div>
             </div>
           </div>
         )}
+
+        <SopNoticeModal
+          notice={sopNotice}
+          feedback={sopFeedback}
+          taskInfo={sopTaskInfo}
+          onAck={handleAckSopNotice}
+        />
 
         {/* Delete confirmation modal */}
         {deleteConfirm && (

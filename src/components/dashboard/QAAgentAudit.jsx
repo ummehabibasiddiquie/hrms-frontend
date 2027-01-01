@@ -25,24 +25,93 @@ import {
   Plus,
   X,
   User,
-  AlertCircle
+  AlertCircle,
+  CheckCircle2
 } from 'lucide-react';
 import { getFriendlyErrorMessage } from '../../utils/errorMessages';
 import ErrorMessage from '../common/ErrorMessage';
+import { useRoutedSubTab } from '../../hooks/useRoutedDashboardTab';
+import PaginatedSlice from '../common/PaginatedSlice';
+import SubTabsBar from '../common/SubTabsBar';
 import { DateRangePicker } from '../common/CustomCalendar';
-import MultiSelectWithCheckbox from '../common/MultiSelectWithCheckbox';
+import { formatISTDateTimeParts } from "../../utils/dateTimeIST";
+import { getErrorIdentity } from "../../utils/qcErrorIdentity";
 
-const QAAgentAudit = () => {
+
+const QA_AUDIT_SUBTABS = ['audit_form', 'audit_report'];
+
+function toDateKey(value) {
+  if (!value) return '';
+  const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[1]}-${match[2]}-${match[3]}` : '';
+}
+
+function inDateRange(value, range) {
+  if (!range?.start && !range?.end) return true;
+  const key = toDateKey(value);
+  if (!key) return false;
+  if (range.start && key < range.start) return false;
+  if (range.end && key > range.end) return false;
+  return true;
+}
+
+function DualDateFilters({ workedRange, qcRange, onWorkedChange, onQcChange }) {
+  return (
+    <div className="flex flex-wrap items-end gap-x-5 gap-y-3 flex-1 min-w-0">
+      <div>
+        <p className="text-xs font-bold text-slate-600 uppercase tracking-wide mb-2">Worked Date</p>
+        <DateRangePicker
+          startDate={workedRange.start}
+          endDate={workedRange.end}
+          onStartDateChange={(date) => onWorkedChange((prev) => ({ ...prev, start: date }))}
+          onEndDateChange={(date) => onWorkedChange((prev) => ({ ...prev, end: date }))}
+          label=""
+          description=""
+          showClearButton={false}
+          noWrapper={true}
+          fieldWidth="148px"
+        />
+      </div>
+      <div>
+        <p className="text-xs font-bold text-slate-600 uppercase tracking-wide mb-2">QC Date</p>
+        <DateRangePicker
+          startDate={qcRange.start}
+          endDate={qcRange.end}
+          onStartDateChange={(date) => onQcChange((prev) => ({ ...prev, start: date }))}
+          onEndDateChange={(date) => onQcChange((prev) => ({ ...prev, end: date }))}
+          label=""
+          description=""
+          showClearButton={false}
+          noWrapper={true}
+          fieldWidth="148px"
+        />
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          onWorkedChange({ start: '', end: '' });
+          onQcChange({ start: '', end: '' });
+        }}
+        className="h-11 px-4 text-sm font-bold text-white rounded-lg bg-blue-600 hover:bg-blue-700 shadow-sm"
+      >
+        Reset
+      </button>
+    </div>
+  );
+}
+
+const QAAgentAudit = ({
+  defaultTab = 'audit_form',
+  hideTabNavigation = false,
+}) => {
   const { user } = useAuth();
-
-  console.log('[QAAgentAudit] Component rendered. User:', user);
 
   // Helper function to get QC score color classes
   const getQCScoreColorClass = (score) => {
     if (score === null || score === undefined || score === '-' || isNaN(Number(score))) return 'text-slate-700';
     const numScore = Number(score);
-    if (numScore >= 95) return 'text-green-800 bg-green-100 font-bold';
-    if (numScore >= 80) return 'text-yellow-700 bg-yellow-100 font-bold';
+    if (numScore > 98) return 'text-green-800 bg-green-100 font-bold';
+    if (numScore >= 95 && numScore <= 98) return 'text-yellow-700 bg-yellow-100 font-bold';
     return 'text-red-700 bg-red-200 font-bold';
   };
 
@@ -50,36 +119,18 @@ const QAAgentAudit = () => {
   const getAuditStatusBadgeClass = (status) => {
     if (!status) return 'bg-slate-100 text-slate-700';
     const statusLower = status.toLowerCase();
-    if (statusLower === 'approved' || statusLower === 'verified') return 'bg-green-100 text-green-800';
-    if (statusLower === 'pending') return 'bg-yellow-100 text-yellow-800';
+    if (statusLower === 'rework') return 'bg-green-100 text-green-800';
+    if (statusLower === 'correction') return 'bg-yellow-100 text-yellow-800';
     if (statusLower === 'rejected') return 'bg-red-100 text-red-800';
+    if (statusLower === 'pending') return 'bg-yellow-100 text-yellow-800';
+    if (statusLower === 'approved' || statusLower === 'verified') return 'bg-green-100 text-green-800';
     return 'bg-slate-100 text-slate-700';
   };
 
-  // Helper function to format date and time
+  // Helper function to format date and time (IST)
   const formatDateTime = (dateTimeString) => {
     if (!dateTimeString || dateTimeString === '-') return { date: '-', time: '-' };
-    
-    try {
-      const date = new Date(dateTimeString);
-      
-      // Format date as "6/Mar/2026"
-      const day = date.getDate();
-      const month = date.toLocaleString('en-US', { month: 'short' });
-      const year = date.getFullYear();
-      const formattedDate = `${day}/${month}/${year}`;
-      
-      // Format time as "12:13 AM"
-      const formattedTime = date.toLocaleString('en-US', { 
-        hour: 'numeric', 
-        minute: '2-digit', 
-        hour12: true 
-      });
-      
-      return { date: formattedDate, time: formattedTime };
-    } catch (_error) {
-      return { date: '-', time: '-' };
-    }
+    return formatISTDateTimeParts(dateTimeString);
   };
 
   // Helper function to handle file download
@@ -106,25 +157,104 @@ const QAAgentAudit = () => {
     }
   };
 
+  const getErrorLabel = (error) => {
+    if (error == null) return '';
+    if (typeof error !== 'object') return String(error);
+    return (
+      error.error ||
+      (error.category && error.subcategory ? `${error.category} - ${error.subcategory}` : '') ||
+      error.name ||
+      error.message ||
+      JSON.stringify(error)
+    );
+  };
+
+  const handleAnnotatedQcDownload = async (row) => {
+    const qcId = row?.audit_id || row?.id;
+    if (!qcId) {
+      toast.error('QC record id missing — cannot attach errors');
+      return;
+    }
+
+    const saveBlob = (data, fileName) => {
+      const blob = new Blob([data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+    };
+
+    const looksLikeExcel = (response) => {
+      const type = String(response.headers?.['content-type'] || response.data?.type || '');
+      if (type.includes('json') || type.includes('text/html')) return false;
+      return true;
+    };
+
+    toast.loading('Preparing file with errors...', { id: 'qc-annotated-dl' });
+    const fileName = `QC_Errors_${row.agent_name || 'file'}_${qcId}.xlsx`;
+    try {
+      let response;
+      try {
+        response = await nodeApi.get(`/qc-records/download-annotated/${qcId}`, {
+          responseType: 'blob',
+          timeout: 90000,
+        });
+        if (!looksLikeExcel(response)) throw new Error('Node annotated download did not return Excel');
+      } catch (nodeErr) {
+        console.warn('[QAAgentAudit] Node annotated download failed, trying Flask', nodeErr);
+        response = await api.get(`/qc_audit/download_annotated/${qcId}`, {
+          responseType: 'blob',
+          timeout: 90000,
+        });
+        if (!looksLikeExcel(response)) {
+          throw new Error('Annotated download did not return Excel');
+        }
+      }
+      saveBlob(response.data, fileName);
+      toast.success('Downloading file with highlighted errors...', { id: 'qc-annotated-dl' });
+    } catch (error) {
+      console.error('[QAAgentAudit] Annotated download failed:', error);
+      toast.error(getFriendlyErrorMessage(error) || 'Failed to download file with errors', {
+        id: 'qc-annotated-dl',
+      });
+    }
+  };
+
   // Helper function to get today's date in YYYY-MM-DD format
   const getTodayDate = () => {
     const now = new Date();
     return now.toISOString().split('T')[0];
   };
 
-  // State management
-  const [activeTab, setActiveTab] = useState('audit_form'); // 'audit_form' or 'audit_report'
-  const [dateRange, setDateRange] = useState({ start: '', end: '' }); // No default date since filter UI is removed
+  // State management — synced to ?subtab=
+  const [activeTab, setActiveTab] = useRoutedSubTab(defaultTab, {
+    parentTab: 'qa_agent_audit',
+    allowedValues: QA_AUDIT_SUBTABS,
+  });
+  
+  // Separate state for form filters
+  const [formDateRange, setFormDateRange] = useState({ start: '', end: '' });
+  const [formQcDateRange, setFormQcDateRange] = useState({ start: '', end: '' });
+  const [formSearchQuery, setFormSearchQuery] = useState('');
+  
+  // Separate state for report filters
+  const [reportDateRange, setReportDateRange] = useState({ start: '', end: '' });
+  const [reportQcDateRange, setReportQcDateRange] = useState({ start: '', end: '' });
+  const [reportSearchQuery, setReportSearchQuery] = useState('');
+  
   const [auditData, setAuditData] = useState([]);
   const [reportData, setReportData] = useState([]); // Separate state for audit report
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [expandedAgents, setExpandedAgents] = useState({}); // Track which QA agents are expanded
-  const [searchQuery, setSearchQuery] = useState(''); // Search within QA agents
   
-  // Individual agent filters - stores filters per agent
-  const [agentFilters, setAgentFilters] = useState({}); // { qaAgentName: { agents: [], startDate: '', endDate: '' } }
-  
+    
   // Modal state for QC Score input
   const [showQCScoreModal, setShowQCScoreModal] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
@@ -143,32 +273,13 @@ const QAAgentAudit = () => {
     const grouped = {};
     
     console.log('[QAAgentAudit] Grouping audit data. Total records:', auditData.length);
-    console.log('[QAAgentAudit] Date range filter:', dateRange);
     console.log('[QAAgentAudit] Sample record:', auditData[0]);
     
-    // Filter by date range if set
-    let filteredData = auditData;
-    if (dateRange.start && dateRange.end) {
-      const startDate = new Date(dateRange.start);
-      startDate.setHours(0, 0, 0, 0);
-      const endDate = new Date(dateRange.end);
-      endDate.setHours(23, 59, 59, 999);
-      
-      console.log('[QAAgentAudit] Filtering by date range:', startDate, 'to', endDate);
-      filteredData = auditData.filter(record => {
-        if (!record.audit_datetime && !record.timestamp) {
-          console.log('[QAAgentAudit] Record missing datetime:', record);
-          return false;
-        }
-        const recordDate = new Date(record.audit_datetime || record.timestamp);
-        const matches = recordDate >= startDate && recordDate <= endDate;
-        console.log(`[QAAgentAudit] Record date: ${recordDate.toISOString()}, Matches: ${matches}`);
-        return matches;
-      });
-      console.log('[QAAgentAudit] After date filter:', filteredData.length, 'records');
-    } else {
-      console.log('[QAAgentAudit] No date filter applied, showing all records');
-    }
+    const filteredData = auditData.filter((record) =>
+      inDateRange(record.worked_date, formDateRange) &&
+      inDateRange(record.qc_date, formQcDateRange)
+    );
+    console.log('[QAAgentAudit] Date-filtered form data:', filteredData.length, 'records');
     
     filteredData.forEach(record => {
       const qaName = record.qc_agent_name || 
@@ -216,11 +327,24 @@ const QAAgentAudit = () => {
       }
     });
     
-    const result = Object.values(grouped);
+    // Sort records within each QA agent by worked_date descending (newest first)
+    Object.keys(grouped).forEach(qaName => {
+      grouped[qaName].records.sort((a, b) => {
+        const dateA = new Date(a.worked_date);
+        const dateB = new Date(b.worked_date);
+        return dateB - dateA; // newest first
+      });
+    });
+
+    // Sort QA agent names alphabetically
+    const result = Object.values(grouped).sort((a, b) => {
+      return a.qaAgentName.localeCompare(b.qaAgentName);
+    });
+    
     console.log('[QAAgentAudit] Grouped by QA Agent:', result.length, 'QA agents');
     console.log('[QAAgentAudit] Grouped data:', result);
     return result;
-  }, [auditData, dateRange]);
+  }, [auditData, formDateRange, formQcDateRange]);
 
   // Group report data by Agent
   const groupedReportData = React.useMemo(() => {
@@ -228,20 +352,11 @@ const QAAgentAudit = () => {
     
     console.log('[QAAgentAudit] Grouping report data. Total records:', reportData.length);
     
-    // Filter by date range if set
-    let filteredData = reportData;
-    if (dateRange.start && dateRange.end) {
-      const startDate = new Date(dateRange.start);
-      startDate.setHours(0, 0, 0, 0);
-      const endDate = new Date(dateRange.end);
-      endDate.setHours(23, 59, 59, 999);
-      
-      filteredData = reportData.filter(record => {
-        if (!record.audit_datetime) return false;
-        const recordDate = new Date(record.audit_datetime);
-        return recordDate >= startDate && recordDate <= endDate;
-      });
-    }
+    const filteredData = reportData.filter((record) =>
+      inDateRange(record.worked_date, reportDateRange) &&
+      inDateRange(record.qc_date, reportQcDateRange)
+    );
+    console.log('[QAAgentAudit] Date-filtered report data:', filteredData.length, 'records');
     
     filteredData.forEach(record => {
       const qaAgentKey = record.qc_agent_name || 
@@ -289,23 +404,36 @@ const QAAgentAudit = () => {
       }
     });
     
-    const result = Object.values(grouped);
+    // Sort records within each QA agent by worked_date descending (newest first)
+    Object.keys(grouped).forEach(qaAgentKey => {
+      grouped[qaAgentKey].records.sort((a, b) => {
+        const dateA = new Date(a.worked_date);
+        const dateB = new Date(b.worked_date);
+        return dateB - dateA; // newest first
+      });
+    });
+
+    // Sort QA agent names alphabetically
+    const result = Object.values(grouped).sort((a, b) => {
+      return a.qaAgentName.localeCompare(b.qaAgentName);
+    });
+    
     console.log('[QAAgentAudit] Grouped report data:', result.length, 'QA agents');
     return result;
-  }, [reportData, dateRange]);
+  }, [reportData, reportDateRange, reportQcDateRange]);
 
   // Filter grouped data by search query
   const filteredQAAgents = React.useMemo(() => {
     console.log('[QAAgentAudit] Filtering QA Agents...');
-    console.log('[QAAgentAudit] Search query:', searchQuery);
+    console.log('[QAAgentAudit] Search query:', formSearchQuery);
     console.log('[QAAgentAudit] Grouped QA Agents before filter:', groupedByQAAgent.length);
     
-    if (!searchQuery.trim()) {
+    if (!formSearchQuery.trim()) {
       console.log('[QAAgentAudit] No search query, returning all grouped agents');
       return groupedByQAAgent;
     }
     
-    const query = searchQuery.toLowerCase();
+    const query = formSearchQuery.toLowerCase();
     const filtered = groupedByQAAgent.filter(qa =>
       qa.qaAgentName.toLowerCase().includes(query) ||
       qa.records.some(r =>
@@ -316,17 +444,17 @@ const QAAgentAudit = () => {
     );
     console.log('[QAAgentAudit] Filtered QA Agents:', filtered.length);
     return filtered;
-  }, [groupedByQAAgent, searchQuery]);
+  }, [groupedByQAAgent, formSearchQuery]);
 
   // Filter report data by search query
   const filteredReportAgents = React.useMemo(() => {
     console.log('[QAAgentAudit] Filtering Report Agents...');
     
-    if (!searchQuery.trim()) {
+    if (!reportSearchQuery.trim()) {
       return groupedReportData;
     }
     
-    const query = searchQuery.toLowerCase();
+    const query = reportSearchQuery.toLowerCase();
     const filtered = groupedReportData.filter(agent =>
       agent.qaAgentName.toLowerCase().includes(query) ||
       agent.records.some(r =>
@@ -337,20 +465,9 @@ const QAAgentAudit = () => {
     );
     console.log('[QAAgentAudit] Filtered Report Agents:', filtered.length);
     return filtered;
-  }, [groupedReportData, searchQuery]);
+  }, [groupedReportData, reportSearchQuery]);
 
-  // Auto-expand all QA agents when data is loaded
-  React.useEffect(() => {
-    if (filteredQAAgents.length > 0) {
-      const allExpanded = {};
-      filteredQAAgents.forEach(qa => {
-        allExpanded[qa.qaAgentName] = true;
-      });
-      setExpandedAgents(allExpanded);
-      console.log('[QAAgentAudit] Auto-expanded all QA agents:', Object.keys(allExpanded));
-    }
-  }, [filteredQAAgents]);
-
+  
   // Toggle QA Agent section
   const toggleAgent = (qaName) => {
     setExpandedAgents(prev => ({
@@ -372,77 +489,7 @@ const QAAgentAudit = () => {
     setExpandedAgents({});
   };
 
-  // Get filters for a specific agent
-  const getAgentFilter = (qaAgentName) => {
-    const todayDate = getTodayDate();
-    return agentFilters[qaAgentName] || { agents: [], startDate: todayDate, endDate: todayDate };
-  };
-
-  // Update filters for a specific agent
-  const updateAgentFilter = (qaAgentName, filterType, value) => {
-    setAgentFilters(prev => ({
-      ...prev,
-      [qaAgentName]: {
-        ...getAgentFilter(qaAgentName),
-        [filterType]: value
-      }
-    }));
-  };
-
-  // Clear filters for a specific agent
-  const clearAgentFilters = (qaAgentName) => {
-    setAgentFilters(prev => {
-      const newFilters = { ...prev };
-      delete newFilters[qaAgentName];
-      return newFilters;
-    });
-  };
-
-  // Filter records for a specific QA agent based on individual filters
-  const getFilteredRecords = (records, qaAgentName) => {
-    const filter = getAgentFilter(qaAgentName);
-    
-    let filtered = [...records];
-    
-    // Filter by agents (agent_name)
-    if (filter.agents && filter.agents.length > 0) {
-      filtered = filtered.filter(record => 
-        filter.agents.includes(record.agent_name)
-      );
-    }
-    
-    // Filter by date range
-    if (filter.startDate || filter.endDate) {
-      filtered = filtered.filter(record => {
-        const recordDate = new Date(record.timestamp || record.audit_datetime);
-        
-        // Set start date to beginning of day (00:00:00)
-        const start = filter.startDate ? new Date(filter.startDate) : null;
-        if (start) {
-          start.setHours(0, 0, 0, 0);
-        }
-        
-        // Set end date to end of day (23:59:59.999)
-        const end = filter.endDate ? new Date(filter.endDate) : null;
-        if (end) {
-          end.setHours(23, 59, 59, 999);
-        }
-        
-        if (start && recordDate < start) return false;
-        if (end && recordDate > end) return false;
-        return true;
-      });
-    }
-    
-    return filtered;
-  };
-
-  // Get unique agent names from records for a specific QA agent
-  const getUniqueAgents = (records) => {
-    const agents = [...new Set(records.map(r => r.agent_name).filter(Boolean))];
-    return agents.map(agent => ({ value: agent, label: agent }));
-  };
-
+  
   // Handle QC Score Modal
   const handleOpenQCScoreModal = (record) => {
     setSelectedRecord(record);
@@ -485,6 +532,7 @@ const QAAgentAudit = () => {
       const formData = new FormData();
       formData.append('qc_record_id', selectedRecord.audit_id);
       formData.append('qc_score', score);
+      formData.append('logged_in_user_id', user?.user_id || user?.id || '');
       
       if (qcCheckedFile) {
         formData.append('qc_checked_file', qcCheckedFile);
@@ -530,10 +578,8 @@ const QAAgentAudit = () => {
         // Close modal
         handleCloseQCScoreModal();
         
-        // Refresh the audit data after a short delay to show the toast
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
+        // Refresh the audit data without page reload
+        fetchAuditData();
       } else {
         toast.error(response.data.message || 'Failed to submit QC Score');
       }
@@ -572,105 +618,101 @@ const QAAgentAudit = () => {
     setSelectedRecordInfo(null);
   };
 
-  // Get current date and time for modal display
-  const getCurrentDateTime = () => {
-    const now = new Date();
-    const day = now.getDate();
-    const month = now.toLocaleString('en-US', { month: 'short' });
-    const year = now.getFullYear();
-    const formattedDate = `${day}/${month}/${year}`;
-    
-    const formattedTime = now.toLocaleString('en-US', { 
-      hour: 'numeric', 
-      minute: '2-digit', 
-      hour12: true 
-    });
-    
-    return { date: formattedDate, time: formattedTime };
+  // Get current date and time for modal display (IST)
+  const getCurrentDateTime = () => formatISTDateTimeParts(new Date());
+
+  // Fetch audit form data - extracted as independent function
+  const fetchAuditData = async () => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      console.log('[QAAgentAudit] Fetching all QC audit data...');
+
+      // Call the API endpoint - fetch all QC records
+      const response = await nodeApi.get('/qc-records/list', { timeout: 60000 });
+
+      console.log('[QAAgentAudit] API records:', (response.data?.data || []).length);
+
+      // Map API response to expected structure
+      const apiData = response.data?.data || [];
+      const mappedData = apiData.map(record => ({
+        audit_id: record.id,
+        audit_datetime: record.timestamp || record.date_of_file_submission,
+        timestamp: record.timestamp || record.date_of_file_submission, // Keep original field
+        qa_agent_name: record.qa_name,
+        qa_agent_id: record.qc_user_id,
+        agent_name: record.agent_name,
+        project_name: record.project_name,
+        task_name: record.task_name,
+        qc_file_path: record.qc_file_path || record['10%_file_path'] || record.file_path || 'N/A',
+        file_name: record.qc_file_path ? String(record.qc_file_path).split('/').pop() : (record['10%_file_path'] ? String(record['10%_file_path']).split('/').pop() : (record.file_path ? String(record.file_path).split('/').pop() : 'N/A')),
+        file_url: record.qc_file_path || record['10%_file_path'] || record.file_path || '', // URL for downloading
+        total_qc_performed: record['10%_data_generated_count'] || record.file_record_count || 0,
+        '10%_data_generated_count': record['10%_data_generated_count'] || 0, // Keep original field
+        '10%_qc_file_records': record['10%_data_generated_count'] || 0, // Alternative field name
+        qc_score: record.qc_score ?? null, // Keep original field - preserve null if no score added
+        average_qc_score: record.qc_score ?? null,
+        error_score: record.error_score ?? null, // Keep original field - preserve null if no errors
+        total_errors_found: record.error_score ?? null,
+        status: record.status || 'Pending', // Keep original field
+        audit_status: record.status || 'Pending',
+        comments: '', // Not in API response, can be added later
+        file_record_count: record.file_record_count || 0,
+        // Store original file paths for download functionality
+        file_path: record.file_path,
+        error_list: (() => {
+          // Parse error_list if it's a JSON string, otherwise use as-is
+          try {
+            if (typeof record.error_list === 'string') {
+              return JSON.parse(record.error_list);
+            }
+            return Array.isArray(record.error_list) ? record.error_list : [];
+          } catch (e) {
+            console.warn('[QAAgentAudit] Failed to parse error_list:', e);
+            return [];
+          }
+        })(),
+        tracker_id: record.tracker_id,
+        project_id: record.project_id,
+        task_id: record.task_id,
+        // Add worked_date for consistent filtering across both tabs
+        worked_date: record.date_of_file_submission || record.timestamp || record.audit_datetime,
+        qc_date: record.created_at || record.updated_at || record.timestamp,
+        // Audit-related fields (from QC audit submissions)
+        qc_checked_file: record.qc_checked_file || null,
+        error_notes: record.error_notes || null,
+        updated_at: record.updated_at || record.timestamp || record.audit_datetime, // Add updated_at field
+        audit_performed: !!(record.qc_checked_file || record.error_notes) // Boolean flag to check if audit was done
+      }));
+
+      // Sort audit data by worked_date in descending order (newest first)
+      const sortedData = mappedData.sort((a, b) => {
+        const dateA = new Date(a.worked_date);
+        const dateB = new Date(b.worked_date);
+        return dateB - dateA;
+      });
+
+      setAuditData(sortedData);
+      console.log('[QAAgentAudit] Total records fetched:', sortedData.length);
+
+    } catch (err) {
+      console.error('[QAAgentAudit] Error fetching audit data:', err);
+      const msg = getFriendlyErrorMessage(err);
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  // Fetch audit form data
+  // Fetch audit form data on component mount and tab change
   useEffect(() => {
     if (activeTab !== 'audit_form') return;
-
-    const fetchAuditData = async () => {
-      setLoading(true);
-      setError(null);
-
-      try {
-        console.log('[QAAgentAudit] Fetching all QC audit data...');
-
-        // Call the API endpoint - fetch all QC records
-        const response = await nodeApi.get('/qc-records/list');
-
-        console.log('[QAAgentAudit] API Response:', response.data);
-
-        // Map API response to expected structure
-        const apiData = response.data?.data || [];
-        const mappedData = apiData.map(record => ({
-          audit_id: record.id,
-          audit_datetime: record.timestamp || record.date_of_file_submission,
-          timestamp: record.timestamp || record.date_of_file_submission, // Keep original field
-          qa_agent_name: record.qa_name,
-          qa_agent_id: record.qc_user_id,
-          agent_name: record.agent_name,
-          project_name: record.project_name,
-          task_name: record.task_name,
-          file_name: record['10%_file_path'] ? record['10%_file_path'].split('/').pop() : (record.file_path ? record.file_path.split('/').pop() : 'N/A'),
-          file_url: record['10%_file_path'] || record.file_path || '', // URL for downloading
-          total_qc_performed: record['10%_data_generated_count'] || record.file_record_count || 0,
-          '10%_data_generated_count': record['10%_data_generated_count'] || 0, // Keep original field
-          '10%_qc_file_records': record['10%_data_generated_count'] || 0, // Alternative field name
-          qc_score: record.qc_score ?? null, // Keep original field - preserve null if no score added
-          average_qc_score: record.qc_score ?? null,
-          error_score: record.error_score ?? null, // Keep original field - preserve null if no errors
-          total_errors_found: record.error_score ?? null,
-          status: record.status || 'Pending', // Keep original field
-          audit_status: record.status || 'Pending',
-          comments: '', // Not in API response, can be added later
-          file_record_count: record.file_record_count || 0,
-          // Store original file paths for download functionality
-          file_path: record.file_path,
-          qc_file_path: record['10%_file_path'],
-          error_list: (() => {
-            // Parse error_list if it's a JSON string, otherwise use as-is
-            try {
-              if (typeof record.error_list === 'string') {
-                return JSON.parse(record.error_list);
-              }
-              return Array.isArray(record.error_list) ? record.error_list : [];
-            } catch (e) {
-              console.warn('[QAAgentAudit] Failed to parse error_list:', e);
-              return [];
-            }
-          })(),
-          tracker_id: record.tracker_id,
-          project_id: record.project_id,
-          task_id: record.task_id,
-          // Audit-related fields (from QC audit submissions)
-          qc_checked_file: record.qc_checked_file || null,
-          error_notes: record.error_notes || null,
-          audit_performed: !!(record.qc_checked_file || record.error_notes) // Boolean flag to check if audit was done
-        }));
-
-        setAuditData(mappedData);
-        console.log('[QAAgentAudit] Mapped data:', mappedData);
-        console.log('[QAAgentAudit] Total records fetched:', mappedData.length);
-
-      } catch (err) {
-        console.error('[QAAgentAudit] Error fetching audit data:', err);
-        const msg = getFriendlyErrorMessage(err);
-        setError(msg);
-        toast.error(msg);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    if (user?.user_id) {
+    if (user?.user_id || user?.id) {
       fetchAuditData();
     }
-  }, [user, activeTab]);
+  }, [user?.user_id, user?.id, activeTab]);
 
   // Fetch audit report data
   useEffect(() => {
@@ -683,9 +725,13 @@ const QAAgentAudit = () => {
       try {
         console.log('[QAAgentAudit] Fetching QC audit report...');
 
-        // Call the Python API endpoint with user_id
+        // Call the Python API endpoint with user_id and date range
         const response = await api.post('/qc_audit/report', {
-          logged_in_user_id: user?.user_id
+          logged_in_user_id: user?.user_id || user?.id,
+          start_date: reportDateRange.start,
+          end_date: reportDateRange.end,
+          qc_start_date: reportQcDateRange.start,
+          qc_end_date: reportQcDateRange.end,
         });
 
         console.log('[QAAgentAudit] Report API Response:', response.data);
@@ -693,11 +739,14 @@ const QAAgentAudit = () => {
         // Extract records from response
         const records = response.data?.data?.records || [];
         
-        // Map API response to expected structure
+        // Map API response to expected structure and sort by worked_date descending
         const mappedData = records.map(record => ({
           agent_name: record.agent_name,
           qc_agent_name: record.qc_agent_name,
           audit_datetime: record.audit_datetime,
+          evaluation_date: record.evaluation_date,
+          worked_date: record.worked_date,
+          qc_date: record.qc_date || record.evaluation_date,
           project_name: record.project,
           task_name: record.task,
           total_qc_performed: record.total_qcs,
@@ -708,7 +757,12 @@ const QAAgentAudit = () => {
           audit_status: record.status,
           notes: record.error_notes,
           comments: record.error_notes
-        }));
+        })).sort((a, b) => {
+          // Sort by worked_date in descending order (newest first)
+          const dateA = new Date(a.worked_date);
+          const dateB = new Date(b.worked_date);
+          return dateB - dateA;
+        });
 
         console.log('[QAAgentAudit] Mapped report data:', mappedData);
         setReportData(mappedData);
@@ -720,10 +774,10 @@ const QAAgentAudit = () => {
       }
     };
 
-    if (user?.user_id) {
+    if (user?.user_id || user?.id) {
       fetchReportData();
     }
-  }, [user, activeTab]);
+  }, [user?.user_id, user?.id, activeTab, reportDateRange, reportQcDateRange]);
 
   // Export to Excel - exports ALL user data regardless of filters
   const handleExportExcel = () => {
@@ -741,12 +795,13 @@ const QAAgentAudit = () => {
       if (activeTab === 'audit_report') {
         // Export format for audit report - ALL users
         exportData = dataToExport.map(row => ({
-          'Audit Date & Time': row.audit_datetime || '-',
+          'Worked Date & Time': row.worked_date || '-',
+          'QC Date & Time': row.qc_date || row.evaluation_date || '-',
           'Agent Name': row.agent_name || '-',
           'Project': row.project_name || '-',
           'Task': row.task_name || '-',
           'Total QCs': row.total_qc_performed || 0,
-          'QC Score': row.average_qc_score != null ? `${row.average_qc_score}%` : '-',
+          'QA Agent Score': row.average_qc_score != null ? `${row.average_qc_score}%` : '-',
           'QC Checked File': row.qc_checked_file || '-',
           'Status': row.audit_status || '-',
           'Error Notes': row.notes || '-'
@@ -762,7 +817,7 @@ const QAAgentAudit = () => {
           'Project': '',
           'Task': '',
           'Total QCs': totalQCs,
-          'QC Score': `${avgScore.toFixed(2)}%`,
+          'QA Agent Score': `${avgScore.toFixed(2)}%`,
           'QC Checked File': '',
           'Status': '',
           'Error Notes': ''
@@ -770,14 +825,15 @@ const QAAgentAudit = () => {
       } else {
         // Export format for audit form - ALL QA agents and users
         exportData = dataToExport.map(row => ({
-          'Audit Date & Time': row.audit_datetime || '-',
+          'Worked Date & Time': row.worked_date || '-',
+          'QC Date & Time': row.qc_date || row.evaluation_date || '-',
           'QA Agent': row.qa_agent_name || '-',
           'Agent Name': row.agent_name || '-',
           'Project': row.project_name || '-',
           'Task': row.task_name || '-',
           'File': row.file_name || '-',
           'Total QCs': row.total_qc_performed || 0,
-          'QC Score': row.average_qc_score != null ? `${row.average_qc_score}%` : '-',
+          'QA Agent Score': row.average_qc_score != null ? `${row.average_qc_score}%` : '-',
           'Status': row.audit_status || '-'
         }));
 
@@ -793,7 +849,7 @@ const QAAgentAudit = () => {
           'Task': '',
           'File': '',
           'Total QCs': totalQCs,
-          'QC Score': `${avgScore.toFixed(2)}%`,
+          'QA Agent Score': `${avgScore.toFixed(2)}%`,
           'Status': ''
         });
       }
@@ -827,43 +883,18 @@ const QAAgentAudit = () => {
           </div>
         </div>
 
-        {/* Tabs Navigation */}
-        <div className="bg-white rounded-2xl shadow-lg mb-6 border border-slate-200 overflow-hidden">
-          <div className="flex border-b border-slate-200">
-            <button
-              onClick={() => setActiveTab('audit_form')}
-              className={`flex-1 px-6 py-4 text-sm font-bold transition-all relative ${
-                activeTab === 'audit_form'
-                  ? 'text-blue-600 bg-blue-50'
-                  : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <div className="flex items-center justify-center gap-2">
-                <FileText className="w-4 h-4" />
-                <span>QA Agent Audit Form</span>
-              </div>
-              {activeTab === 'audit_form' && (
-                <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-600 to-indigo-600"></div>
-              )}
-            </button>
-            <button
-              onClick={() => setActiveTab('audit_report')}
-              className={`flex-1 px-6 py-4 text-sm font-bold transition-all relative ${
-                activeTab === 'audit_report'
-                  ? 'text-blue-600 bg-blue-50'
-                  : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <div className="flex items-center justify-center gap-2">
-                <FileCheck className="w-4 h-4" />
-                <span>QA Agent Audit Report</span>
-              </div>
-              {activeTab === 'audit_report' && (
-                <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-600 to-indigo-600"></div>
-              )}
-            </button>
-          </div>
-        </div>
+        {!hideTabNavigation && (
+        <SubTabsBar
+          bordered
+          equalWidth
+          activeTab={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            { id: 'audit_form', label: 'QA Agent Audit Form', shortLabel: 'Form', icon: FileText },
+            { id: 'audit_report', label: 'QA Agent Audit Report', shortLabel: 'Report', icon: FileCheck },
+          ]}
+        />
+        )}
 
         {/* Tab Content */}
         {activeTab === 'audit_form' && (
@@ -872,31 +903,33 @@ const QAAgentAudit = () => {
       <div className="bg-white rounded-xl shadow-md border border-blue-100 p-6 mb-6">
         <div className="flex flex-col lg:flex-row lg:items-end gap-4">
           {/* Search Input */}
-          <div className="flex-1 lg:flex-none lg:w-80">
+          <div className="flex-1 lg:flex-none lg:w-96">
             <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-2">
               <Search className="w-3.5 h-3.5 text-blue-600" />
               Search QA Agents
             </label>
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={formSearchQuery}
+              onChange={(e) => setFormSearchQuery(e.target.value)}
               placeholder="Search by QA agent name..."
               className="w-full bg-slate-50 border-2 border-blue-200 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-800 hover:bg-blue-50 hover:border-blue-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition-all"
             />
           </div>
+
+          <DualDateFilters
+            workedRange={formDateRange}
+            qcRange={formQcDateRange}
+            onWorkedChange={setFormDateRange}
+            onQcChange={setFormQcDateRange}
+          />
         </div>
       </div>
 
       {/* Grouped QA Agent Audit Report */}
       <div className="space-y-4">
         {(() => {
-          console.log('[QAAgentAudit] ========== RENDER CHECK ==========');
-          console.log('[QAAgentAudit] Render - Loading:', loading);
-          console.log('[QAAgentAudit] Render - Error:', error);
-          console.log('[QAAgentAudit] Render - Filtered QA Agents:', filteredQAAgents);
-          console.log('[QAAgentAudit] Render - Filtered QA Agents Length:', filteredQAAgents.length);
-          console.log('[QAAgentAudit] Render - Search Query:', searchQuery);
+          console.log('[QAAgentAudit] Render - Loading:', loading, 'Error:', error, 'QA agents:', filteredQAAgents.length);
           return null;
         })()}
         {loading ? (
@@ -906,22 +939,21 @@ const QAAgentAudit = () => {
           </div>
         ) : error ? (
           <div className="bg-white rounded-xl shadow-md border border-blue-100 p-6">
-            <ErrorMessage message={error} />
+            <ErrorMessage message={error} onRetry={fetchAuditData} />
           </div>
         ) : filteredQAAgents.length === 0 ? (
           <div className="bg-white rounded-xl shadow-md border border-blue-100 p-12 text-center">
             <Users className="w-16 h-16 mx-auto mb-4 text-gray-300" />
             <p className="text-gray-400 font-medium text-lg">No QA agents found</p>
             <p className="text-gray-400 text-sm mt-2">
-              {searchQuery ? 'Try adjusting your search query' : 'No audit data available for this period'}
+              {formSearchQuery ? 'Try adjusting your search query' : 'No audit data available for this period'}
             </p>
           </div>
         ) : (
-          filteredQAAgents.map(({ qaAgentName, records }) => {
+          <PaginatedSlice items={filteredQAAgents} itemLabel="QA agents">
+            {(pagedAgents) => pagedAgents.map(({ qaAgentName, records }) => {
             const isExpanded = expandedAgents[qaAgentName];
-            const filteredRecords = getFilteredRecords(records, qaAgentName);
-            const agentFilter = getAgentFilter(qaAgentName);
-            const uniqueAgents = getUniqueAgents(records);
+            const filteredRecords = records;
             
             // Calculate statistics for this QA agent
             const totalRecords = records.length;
@@ -1009,90 +1041,32 @@ const QAAgentAudit = () => {
                     </div>
                   </div>
 
-                  {/* Individual Agent Filters */}
-                  {isExpanded && (
-                    <div className="mt-6 pt-5 border-t-2 border-blue-100">
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                        {/* Agent Name Filter */}
-                        <div>
-                          <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-2">
-                            <User className="w-3.5 h-3.5 text-blue-600" />
-                            Filter by Agent Name
-                          </label>
-                          <MultiSelectWithCheckbox
-                            value={agentFilter.agents}
-                            onChange={(value) => updateAgentFilter(qaAgentName, 'agents', value)}
-                            options={uniqueAgents}
-                            icon={User}
-                            placeholder="All Agents"
-                            showSelectAll={true}
-                          />
-                        </div>
-
-                        {/* Date Range Filter */}
-                        <div className="lg:col-span-2">
-                          <DateRangePicker
-                            startDate={agentFilter.startDate}
-                            endDate={agentFilter.endDate}
-                            onStartDateChange={(date) => updateAgentFilter(qaAgentName, 'startDate', date)}
-                            onEndDateChange={(date) => updateAgentFilter(qaAgentName, 'endDate', date)}
-                            onClear={() => clearAgentFilters(qaAgentName)}
-                            label=""
-                            description=""
-                            showClearButton={true}
-                            noWrapper={true}
-                            fieldWidth="200px"
-                          />
-                        </div>
-                      </div>
-                      
-                      {/* Filter Summary */}
-                      {(agentFilter.agents.length > 0 || agentFilter.startDate || agentFilter.endDate) && (
-                        <div className="mt-4 flex items-center gap-2 text-xs">
-                          <span className="font-bold text-slate-700">Active Filters:</span>
-                          {agentFilter.agents.length > 0 && (
-                            <span className="px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-full font-bold shadow-sm">
-                              Agents: {agentFilter.agents.length}
-                            </span>
-                          )}
-                          {(agentFilter.startDate || agentFilter.endDate) && (
-                            <span className="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-full font-bold shadow-sm">
-                              Date Range Applied
-                            </span>
-                          )}
-                          <span className="font-bold text-slate-700 ml-2">
-                            Showing <span className="text-blue-700">{filteredRecords.length}</span> of <span className="text-slate-500">{records.length}</span> records
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                  </div>
 
                 {/* Collapsible Audit Records Table */}
                 {isExpanded && (
+                  <PaginatedSlice items={filteredRecords} itemLabel="audit records">
+                    {(pagedItems) => (
                   <div className="overflow-x-auto">
                     <table className="min-w-full divide-y divide-blue-100">
                       <thead className="bg-blue-50">
                         <tr>
+                          <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Worked Date & Time</th>
+                          <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">QC Date & Time</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Agent Name</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Project Name</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Task Name</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">QC File</th>
                           <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">File Record Count</th>
-                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">10% QC Record Count</th>
-                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">Error Score</th>
                           <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">Error List</th>
-                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">Status</th>
                           <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">QC Score</th>
-                          <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Date and Time</th>
                           <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="bg-white divide-y divide-blue-50">
-                        {filteredRecords.length === 0 ? (
+                        {pagedItems.length === 0 ? (
                           <tr>
-                            <td colSpan="12" className="px-6 py-12 text-center">
+                            <td colSpan="10" className="px-6 py-12 text-center">
                               <div className="w-20 h-20 bg-gradient-to-br from-slate-100 to-slate-200 rounded-2xl flex items-center justify-center mx-auto mb-4">
                                 <Users className="w-10 h-10 text-slate-400" />
                               </div>
@@ -1102,23 +1076,33 @@ const QAAgentAudit = () => {
                             </td>
                           </tr>
                         ) : (
-                          filteredRecords.map((row, idx) => (
+                          pagedItems.map((row, idx) => (
                           <tr key={idx} className="hover:bg-blue-50/50 transition-colors duration-150">
+                            <td className="px-6 py-4 text-gray-900 font-medium whitespace-nowrap">
+                              <div className="flex flex-col">
+                                <span className="text-sm font-semibold">{formatDateTime(row.worked_date).date}</span>
+                                <span className="text-xs text-gray-600">{formatDateTime(row.worked_date).time}</span>
+                              </div>
+                            </td>
+                            <td className="px-6 py-4 text-gray-900 font-medium whitespace-nowrap">
+                              <div className="flex flex-col">
+                                <span className="text-sm font-semibold">{formatDateTime(row.qc_date).date}</span>
+                                <span className="text-xs text-gray-600">{formatDateTime(row.qc_date).time}</span>
+                              </div>
+                            </td>
                             <td className="px-6 py-4 text-gray-900 font-medium">{row.agent_name || '-'}</td>
                             <td className="px-6 py-4 text-gray-900">{row.project_name || '-'}</td>
                             <td className="px-6 py-4 text-gray-900">{row.task_name || '-'}</td>
                             <td className="px-6 py-4 text-center">
-                              {row.file_name && row.file_name !== '-' ? (
-                                <a
-                                  href={row.file_url || '#'}
-                                  download={row.file_name}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
+                              {row.qc_file_path && row.qc_file_path !== 'N/A' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAnnotatedQcDownload(row)}
                                   className="inline-flex items-center gap-1.5 text-blue-600 hover:text-blue-800 text-sm font-bold transition-colors group/link"
                                 >
                                   <Download className="w-4 h-4 group-hover/link:animate-bounce" aria-hidden="true" />
                                   Download
-                                </a>
+                                </button>
                               ) : (
                                 <span className="text-gray-400">-</span>
                               )}
@@ -1129,50 +1113,33 @@ const QAAgentAudit = () => {
                               </span>
                             </td>
                             <td className="px-6 py-4 text-center">
-                              <span className="font-semibold text-blue-600">
-                                {row['10%_qc_file_records'] || row['10%_data_generated_count'] || 0}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4 text-center">
-                              <span className="font-semibold text-red-600">
-                                {Array.isArray(row.error_list) ? row.error_list.length : 0}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4 text-center">
-                              <button
-                                onClick={() => handleOpenErrorListModal(row.error_list, {
-                                  agent_name: row.agent_name,
-                                  project_name: row.project_name,
-                                  task_name: row.task_name,
-                                  qc_score: row.qc_score,
-                                  error_score: row.error_score,
-                                  timestamp: row.timestamp
-                                })}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-blue-100 border border-slate-200 hover:border-blue-300 rounded-lg text-slate-700 hover:text-blue-700 text-xs font-bold transition-all"
-                              >
-                                <FileSpreadsheet className="w-3 h-3" />
-                                View {row.error_list && row.error_list.length > 0 && (
-                                  <span className="ml-1 px-1.5 py-0.5 bg-red-500 text-white rounded-full text-[10px]">
-                                    {row.error_list.length}
-                                  </span>
-                                )}
-                              </button>
-                            </td>
-                            <td className="px-6 py-4 text-center">
-                              <span className={`px-3 py-1 rounded-lg font-semibold text-sm inline-block ${getAuditStatusBadgeClass(row.status || row.audit_status)}`}>
-                                {row.status || row.audit_status || '-'}
-                              </span>
+                              {row.error_list && row.error_list.length > 0 ? (
+                                <button
+                                  onClick={() => handleOpenErrorListModal(row.error_list, {
+                                    agent_name: row.agent_name,
+                                    project_name: row.project_name,
+                                    task_name: row.task_name,
+                                    qc_score: row.qc_score,
+                                    error_score: row.error_score,
+                                    timestamp: row.timestamp
+                                  })}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-blue-100 border border-slate-200 hover:border-blue-300 rounded-lg text-slate-700 hover:text-blue-700 text-xs font-bold transition-all"
+                                >
+                                  <FileSpreadsheet className="w-3 h-3" />
+                                  View {row.error_list && row.error_list.length > 0 && (
+                                    <span className="ml-1 px-1.5 py-0.5 bg-red-500 text-white rounded-full text-[10px]">
+                                      {row.error_list.length}
+                                    </span>
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="text-slate-400 font-medium">-</span>
+                              )}
                             </td>
                             <td className="px-6 py-4 text-center">
                               <span className={`px-3 py-1 rounded-lg inline-block ${getQCScoreColorClass(row.qc_score || row.average_qc_score)}`}>
                                 {row.qc_score != null ? `${Number(row.qc_score).toFixed(2)}%` : (row.average_qc_score != null ? `${Number(row.average_qc_score).toFixed(2)}%` : '-')}
                               </span>
-                            </td>
-                            <td className="px-6 py-4 text-gray-900 font-medium whitespace-nowrap">
-                              <div className="flex flex-col">
-                                <span className="text-sm font-semibold">{formatDateTime(row.timestamp || row.audit_datetime).date}</span>
-                                <span className="text-xs text-gray-600">{formatDateTime(row.timestamp || row.audit_datetime).time}</span>
-                              </div>
                             </td>
                             <td className="px-6 py-4 text-center">
                               {!row.audit_performed ? (
@@ -1192,10 +1159,13 @@ const QAAgentAudit = () => {
                       </tbody>
                     </table>
                   </div>
+                    )}
+                  </PaginatedSlice>
                 )}
               </div>
             );
-          })
+          })}
+          </PaginatedSlice>
         )}
       </div>
           </>
@@ -1207,22 +1177,29 @@ const QAAgentAudit = () => {
       <div className="bg-white rounded-xl shadow-md border border-blue-100 p-6 mb-6">
         <div className="flex flex-col lg:flex-row lg:items-end gap-4">
           {/* Search Input */}
-          <div className="flex-1 lg:flex-none lg:w-80">
+          <div className="flex-1 lg:flex-none lg:w-96">
             <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-2">
               <Search className="w-3.5 h-3.5 text-blue-600" />
               Search QA Agents
             </label>
-            <input
+            <input  
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={reportSearchQuery}
+              onChange={(e) => setReportSearchQuery(e.target.value)}
               placeholder="Search by QA agent name..."
               className="w-full bg-slate-50 border-2 border-blue-200 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-800 hover:bg-blue-50 hover:border-blue-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition-all"
             />
           </div>
+
+          <DualDateFilters
+            workedRange={reportDateRange}
+            qcRange={reportQcDateRange}
+            onWorkedChange={setReportDateRange}
+            onQcChange={setReportQcDateRange}
+          />
           
           {/* Export Button */}
-          <div className="flex items-end ml-auto">
+          <div className="flex items-end flex-shrink-0 ml-4">
             <button
               onClick={handleExportExcel}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-green-600 to-green-700 hover:from-green-700 hover:to-green-800 text-white font-semibold text-sm shadow-md hover:shadow-lg transition-all duration-200"
@@ -1250,15 +1227,14 @@ const QAAgentAudit = () => {
             <Users className="w-16 h-16 mx-auto mb-4 text-gray-300" />
             <p className="text-gray-400 font-medium text-lg">No QA agents found</p>
             <p className="text-gray-400 text-sm mt-2">
-              {searchQuery ? 'Try adjusting your search query' : 'No audit data available for this period'}
+              {reportSearchQuery ? 'Try adjusting your search query' : 'No audit data available for this period'}
             </p>
           </div>
         ) : (
-          filteredReportAgents.map(({ qaAgentName, records }) => {
+          <PaginatedSlice items={filteredReportAgents} itemLabel="QA agents">
+            {(pagedAgents) => pagedAgents.map(({ qaAgentName, records }) => {
             const isExpanded = expandedAgents[qaAgentName];
-            const filteredRecords = getFilteredRecords(records, qaAgentName);
-            const agentFilter = getAgentFilter(qaAgentName);
-            const uniqueAgents = getUniqueAgents(records);
+            const filteredRecords = records;
             
             // Calculate statistics for this QA agent
             const totalRecords = records.length;
@@ -1347,87 +1323,30 @@ const QAAgentAudit = () => {
                     </div>
                   </div>
 
-                  {/* Individual Agent Filters */}
-                  {isExpanded && (
-                    <div className="mt-6 pt-5 border-t-2 border-blue-100">
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                        {/* Agent Name Filter */}
-                        <div>
-                          <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 uppercase mb-2">
-                            <User className="w-3.5 h-3.5 text-blue-600" />
-                            Filter by Agent Name
-                          </label>
-                          <MultiSelectWithCheckbox
-                            value={agentFilter.agents}
-                            onChange={(value) => updateAgentFilter(qaAgentName, 'agents', value)}
-                            options={uniqueAgents}
-                            icon={User}
-                            placeholder="All Agents"
-                            showSelectAll={true}
-                          />
-                        </div>
-
-                        {/* Date Range Filter */}
-                        <div className="lg:col-span-2">
-                          <DateRangePicker
-                            startDate={agentFilter.startDate}
-                            endDate={agentFilter.endDate}
-                            onStartDateChange={(date) => updateAgentFilter(qaAgentName, 'startDate', date)}
-                            onEndDateChange={(date) => updateAgentFilter(qaAgentName, 'endDate', date)}
-                            onClear={() => clearAgentFilters(qaAgentName)}
-                            label=""
-                            description=""
-                            showClearButton={true}
-                            noWrapper={true}
-                            fieldWidth="200px"
-                          />
-                        </div>
-                      </div>
-                      
-                      {/* Filter Summary */}
-                      {(agentFilter.agents.length > 0 || agentFilter.startDate || agentFilter.endDate) && (
-                        <div className="mt-4 flex items-center gap-2 text-xs">
-                          <span className="font-bold text-slate-700">Active Filters:</span>
-                          {agentFilter.agents.length > 0 && (
-                            <span className="px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-full font-bold shadow-sm">
-                              Agents: {agentFilter.agents.length}
-                            </span>
-                          )}
-                          {(agentFilter.startDate || agentFilter.endDate) && (
-                            <span className="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-full font-bold shadow-sm">
-                              Date Range Applied
-                            </span>
-                          )}
-                          <span className="font-bold text-slate-700 ml-2">
-                            Showing <span className="text-blue-700">{filteredRecords.length}</span> of <span className="text-slate-500">{records.length}</span> records
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                  </div>
 
                 {/* Collapsible Audit Records Table */}
                 {isExpanded && (
+                  <PaginatedSlice items={filteredRecords} itemLabel="audit records">
+                    {(pagedItems) => (
                   <div className="overflow-x-auto">
                     <table className="min-w-full divide-y divide-blue-100">
                       <thead className="bg-blue-50">
                         <tr>
-                          <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Audit Date & Time</th>
+                          <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Worked Date & Time</th>
+                          <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">QC Date & Time</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Agent Name</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Project</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Task</th>
-                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">Total QCs</th>
-                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">QC Score</th>
+                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">QA Agent Score</th>
                           <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">QC Checked File</th>
-                          <th className="px-6 py-4 text-center text-xs font-bold text-blue-700 uppercase tracking-wider">Status</th>
                           <th className="px-6 py-4 text-left text-xs font-bold text-blue-700 uppercase tracking-wider">Error Notes</th>
                         </tr>
                       </thead>
                       <tbody className="bg-white divide-y divide-blue-50">
-                        {filteredRecords.length === 0 ? (
+                        {pagedItems.length === 0 ? (
                           <tr>
-                            <td colSpan="9" className="px-6 py-12 text-center">
+                            <td colSpan="8" className="px-6 py-12 text-center">
                               <div className="w-20 h-20 bg-gradient-to-br from-slate-100 to-slate-200 rounded-2xl flex items-center justify-center mx-auto mb-4">
                                 <Users className="w-10 h-10 text-slate-400" />
                               </div>
@@ -1437,22 +1356,23 @@ const QAAgentAudit = () => {
                             </td>
                           </tr>
                         ) : (
-                          filteredRecords.map((row, idx) => (
+                          pagedItems.map((row, idx) => (
                           <tr key={idx} className="hover:bg-blue-50/50 transition-colors duration-150">
                             <td className="px-6 py-4 text-gray-900 font-medium whitespace-nowrap">
                               <div className="flex flex-col">
-                                <span className="text-sm font-semibold">{formatDateTime(row.timestamp || row.audit_datetime).date}</span>
-                                <span className="text-xs text-gray-600">{formatDateTime(row.timestamp || row.audit_datetime).time}</span>
+                                <span className="text-sm font-semibold">{formatDateTime(row.worked_date).date}</span>
+                                <span className="text-xs text-gray-600">{formatDateTime(row.worked_date).time}</span>
+                              </div>
+                            </td>
+                            <td className="px-6 py-4 text-gray-900 font-medium whitespace-nowrap">
+                              <div className="flex flex-col">
+                                <span className="text-sm font-semibold">{formatDateTime(row.qc_date || row.evaluation_date).date}</span>
+                                <span className="text-xs text-gray-600">{formatDateTime(row.qc_date || row.evaluation_date).time}</span>
                               </div>
                             </td>
                             <td className="px-6 py-4 text-gray-900">{row.agent_name || '-'}</td>
                             <td className="px-6 py-4 text-gray-900">{row.project_name || '-'}</td>
                             <td className="px-6 py-4 text-gray-900">{row.task_name || '-'}</td>
-                            <td className="px-6 py-4 text-center">
-                              <span className="font-semibold text-blue-600">
-                                {row.total_qc_performed || 0}
-                              </span>
-                            </td>
                             <td className="px-6 py-4 text-center">
                               <span className={`px-3 py-1 rounded-lg inline-block ${getQCScoreColorClass(row.average_qc_score)}`}>
                                 {row.average_qc_score != null ? `${Number(row.average_qc_score).toFixed(2)}%` : '-'}
@@ -1474,21 +1394,19 @@ const QAAgentAudit = () => {
                                 <span className="text-gray-400 text-sm">-</span>
                               )}
                             </td>
-                            <td className="px-6 py-4 text-center">
-                              <span className={`px-3 py-1 rounded-lg font-semibold text-sm inline-block ${getAuditStatusBadgeClass(row.audit_status)}`}>
-                                {row.audit_status || '-'}
-                              </span>
-                            </td>
                             <td className="px-6 py-4 text-gray-600 text-sm">{row.notes || '-'}</td>
                           </tr>
                         )))}
                       </tbody>
                     </table>
                   </div>
+                    )}
+                  </PaginatedSlice>
                 )}
               </div>
             );
-          })
+          })}
+          </PaginatedSlice>
         )}
       </div>
           </>
@@ -1670,24 +1588,36 @@ const QAAgentAudit = () => {
               ) : (
                 <div className="space-y-3">
                   {selectedErrorList.map((error, index) => {
-                    const errorLabel = typeof error === 'object' 
-                      ? (error.error || error.name || error.message || JSON.stringify(error)) 
-                      : String(error);
+                    const errorLabel = getErrorLabel(error);
+                    const identity = getErrorIdentity(error);
+                    const points = typeof error === 'object' ? error.points : null;
                     
                     return (
                       <div
                         key={index}
                         className="flex items-start gap-4 p-4 bg-red-50 border-2 border-red-200 rounded-xl hover:bg-red-100 hover:border-red-300 transition-all group"
                       >
-                        <div className="flex items-center justify-center w-8 h-8 bg-red-200 rounded-lg shrink-0 mt-0.5 group-hover:bg-red-300 transition-all">
-                          <span className="text-red-700 font-bold text-sm">#{index + 1}</span>
+                        <div className="flex flex-col items-center gap-1 shrink-0 mt-0.5">
+                          <div className="flex items-center justify-center w-8 h-8 bg-red-200 rounded-lg group-hover:bg-red-300 transition-all">
+                            <span className="text-red-700 font-bold text-sm">#{index + 1}</span>
+                          </div>
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-start gap-3">
                             <AlertCircle className="w-5 h-5 text-red-600 mt-0.5 shrink-0" />
-                            <p className="text-sm text-slate-800 font-medium leading-relaxed break-words">
-                              {errorLabel}
-                            </p>
+                            <div>
+                              {identity && (
+                                <p className="text-xs font-bold uppercase tracking-wide text-red-700 mb-1">
+                                  {identity}
+                                </p>
+                              )}
+                              <p className="text-sm text-slate-800 font-medium leading-relaxed break-words">
+                                {errorLabel}
+                              </p>
+                              {points != null && points !== '' && (
+                                <p className="text-xs text-slate-500 mt-1">Points: {points}</p>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </div>

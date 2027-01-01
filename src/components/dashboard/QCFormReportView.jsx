@@ -11,6 +11,7 @@ import { useAuth } from "../../context/AuthContext";
 import { getQCRecordsList } from "../../services/qcService";
 import { exportToCSV } from '../../utils/csvExport';
 import { toast } from 'react-hot-toast';
+import { getErrorIdentity } from '../../utils/qcErrorIdentity';
 
 const QCFormReportView = () => {
   const { user } = useAuth();
@@ -20,8 +21,10 @@ const QCFormReportView = () => {
   const fetchReports = React.useCallback(async () => {
     try {
       setLoading(true);
-      // If user is Agent (and not QA/Admin), API will filter for their own records
-      const isAgentView = user?.designation?.toLowerCase().includes('agent') && !user?.designation?.toLowerCase().includes('qa');
+      // If user is Agent (role_id 6), API will filter for their own records
+      const roleId = Number(user?.role_id ?? user?.user_role_id ?? 0);
+      const roleName = String(user?.role_name || user?.role || '').toLowerCase().trim();
+      const isAgentView = roleId === 6 || roleName === 'agent';
       const userIdToPass = isAgentView ? user?.user_id : null;
       
       const response = await getQCRecordsList(userIdToPass);
@@ -297,6 +300,7 @@ const QCFormReportView = () => {
                   const errorLabel = typeof error === 'object' 
                     ? (error.error || error.name || error.message || JSON.stringify(error)) 
                     : String(error);
+                  const identity = getErrorIdentity(error);
                   
                   return (
                     <div
@@ -309,9 +313,16 @@ const QCFormReportView = () => {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start gap-3">
                           <AlertCircle className="w-5 h-5 text-red-600 mt-0.5 shrink-0" />
-                          <p className="text-sm text-slate-800 font-medium leading-relaxed break-words">
-                            {errorLabel}
-                          </p>
+                          <div>
+                            {identity && (
+                              <p className="text-xs font-bold uppercase tracking-wide text-red-700 mb-1">
+                                {identity}
+                              </p>
+                            )}
+                            <p className="text-sm text-slate-800 font-medium leading-relaxed break-words">
+                              {errorLabel}
+                            </p>
+                          </div>
                         </div>
                       </div>
                     </div>

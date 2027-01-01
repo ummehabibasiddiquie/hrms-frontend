@@ -5,8 +5,6 @@ import ProjectsManagement from ".././project/ProjectsManagement";
 import AFDManagement from "../afd/AFDManagement";
 import ProjectCategory from "../category/ProjectCategory";
 import UserTrackingView from "../../../common/UserTrackingView";
-import SuperAdminApproval from "../../../../pages/SuperAdminApproval";
-import AssistantManagerRoster from "../../../../pages/AssistantManagerRoster";
 import { fetchUsersList } from "../../../../services/authService";
 import { fetchProjectsList } from "../../../../services/projectService";
 import { useAuth } from "../../../../context/AuthContext";
@@ -30,7 +28,7 @@ const ManageModule = ({ activeTab }) => {
      const [loadingProjects, setLoadingProjects] = useState(false);
      const hasFetchedUsersRef = React.useRef(false);
      const hasFetchedProjectsRef = React.useRef(false);
-     const { user, canManageUsers, canManageProjects } = useAuth();
+     const { user, canManageUsers, canManageProjects, canManageUserPermissions } = useAuth();
      const { device_id, device_type } = useDeviceInfo();
      const userId = user?.user_id || user?.id;
 
@@ -74,6 +72,8 @@ const ManageModule = ({ activeTab }) => {
                               // Include manager fields for reporting hierarchy display
                               asst_manager_names: u.asst_manager_names || u.assistant_manager_names || "",
                               asst_managers: u.asst_managers || u.assistant_managers || [],
+                              team_leader_names: u.team_leader_names || "",
+                              team_leaders: u.team_leaders || [],
                               project_manager_names: u.project_manager_names || "",
                               project_managers: u.project_managers || [],
                               qa_names: u.qa_names || "",
@@ -97,7 +97,7 @@ const ManageModule = ({ activeTab }) => {
           try {
                setLoadingProjects(true);
 
-               const res = await fetchProjectsList(userId);
+               const res = await fetchProjectsList(userId, { includeInactive: true });
 
                if (res.status === 200) {
                     const formattedProjects = (res.data || []).map((p) => {
@@ -122,6 +122,7 @@ const ManageModule = ({ activeTab }) => {
                               project_team_names: ensureArray(p.project_team_names),
                               files: p.files || null,
                               tasks: p.tasks || [],
+                              is_active: p.is_active ?? 1,
                               created_at: p.created_at,
                               updated_at: p.updated_at,
                          };
@@ -181,20 +182,8 @@ const ManageModule = ({ activeTab }) => {
                     <ProjectCategory />
                )}
 
-               {activeTab === "permissions" && canManageUsers && (
+               {activeTab === "permissions" && canManageUserPermissions && (
                     <UserTrackingView />
-               )}
-
-               {activeTab === "roster" && user?.role_id === 1 && (
-                    <SuperAdminApproval />
-               )}
-
-               {activeTab === "roster-management" && user?.role_id === 1 && (
-                    <SuperAdminApproval />
-               )}
-
-               {activeTab === "roster" && [2, 3, 4].includes(Number(user?.role_id)) && (
-                    <AssistantManagerRoster />
                )}
           </>
      );

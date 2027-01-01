@@ -7,13 +7,18 @@ import { useAuth } from '../../../../context/AuthContext';
 import MultiSelectWithCheckbox from '../../../common/MultiSelectWithCheckbox';
 import * as XLSX from 'xlsx';
 import SearchableSelect from '../../../common/SearchableSelect';
+import QaTargetFieldsEditor from './QaTargetFieldsEditor';
+import TaskSopEditor from './TaskSopEditor';
+import { emptyQaTargetFields, parseQaTargetFieldsFromTask, serializeQaTargetPayload } from './qaTargetFields';
 
 const EditTaskModal = ({
   open,
   onClose,
   task,
   projectId,
-  onTaskUpdated
+  onTaskUpdated,
+  onSopChanged,
+  sopOnly = false,
 }) => {
   const { user } = useAuth();
   const [formData, setFormData] = useState({
@@ -25,6 +30,7 @@ const EditTaskModal = ({
     existingFileUrl: '',
     importantColumns: [],
     qcPercentage: '',
+    ...emptyQaTargetFields(),
   });
   const [formErrors, setFormErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -90,6 +96,7 @@ const EditTaskModal = ({
                 existingFileUrl: fileUrl,
                 importantColumns: importantColumns.filter(col => fileColumns.includes(col)),
                 qcPercentage: task.qc_percentage !== undefined && task.qc_percentage !== null ? String(task.qc_percentage) : '',
+                ...parseQaTargetFieldsFromTask(task),
               });
             } catch (err) {
               // fallback to just importantColumns
@@ -103,6 +110,7 @@ const EditTaskModal = ({
                 existingFileUrl: fileUrl,
                 importantColumns,
                 qcPercentage: task.qc_percentage !== undefined && task.qc_percentage !== null ? String(task.qc_percentage) : '',
+                ...parseQaTargetFieldsFromTask(task),
               });
             }
           })
@@ -118,6 +126,7 @@ const EditTaskModal = ({
               existingFileUrl: fileUrl,
               importantColumns,
               qcPercentage: task.qc_percentage !== undefined && task.qc_percentage !== null ? String(task.qc_percentage) : '',
+                ...parseQaTargetFieldsFromTask(task),
             });
           });
       } else {
@@ -132,6 +141,7 @@ const EditTaskModal = ({
           existingFileUrl: fileUrl,
           importantColumns,
           qcPercentage: task.qc_percentage !== undefined && task.qc_percentage !== null ? String(task.qc_percentage) : '',
+                ...parseQaTargetFieldsFromTask(task),
         });
       }
     } else if (!open) {
@@ -145,6 +155,7 @@ const EditTaskModal = ({
         existingFileUrl: '',
         importantColumns: [],
         qcPercentage: '',
+        ...emptyQaTargetFields(),
       });
       setExcelColumnHeaders([]);
     }
@@ -377,15 +388,19 @@ const EditTaskModal = ({
       file: formData.file, // New file if uploaded
       importantColumns: formData.importantColumns,
       qcPercentage: formData.qcPercentage, // FIX: use camelCase key
+      ...serializeQaTargetPayload(formData),
     };
     
     try {
-      // Call the parent's onTaskUpdated callback
+      // Parent returns false on API failure (and usually toasts already)
       if (onTaskUpdated) {
-        await onTaskUpdated(projectId, task.task_id || task.id, taskPayload);
+        const ok = await onTaskUpdated(projectId, task.task_id || task.id, taskPayload);
+        if (ok === false) {
+          setIsSubmitting(false);
+          return;
+        }
       }
       setIsSubmitting(false);
-      toast.success('Task updated successfully');
       onClose();
     } catch (err) {
       setIsSubmitting(false);
@@ -396,6 +411,34 @@ const EditTaskModal = ({
   };
 
   if (!open) return null;
+
+  if (sopOnly) {
+    return (
+      <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+        <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="p-4 bg-blue-800 text-white flex justify-between items-center shrink-0">
+            <h2 className="text-lg font-bold text-left">Task SOP</h2>
+            <button
+              onClick={onClose}
+              className="p-1 hover:bg-white/10 rounded-full transition-colors"
+              title="Close"
+              aria-label="Close"
+            >
+              <X className="w-6 h-6 text-white" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-white">
+            <TaskSopEditor
+              taskId={task?.task_id || task?.id}
+              userId={user?.user_id}
+              onSopChanged={onSopChanged}
+              onDone={onClose}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -535,6 +578,13 @@ const EditTaskModal = ({
                 </div>
               </div>
               
+              <QaTargetFieldsEditor
+                formData={formData}
+                setFormData={setFormData}
+                excelColumnHeaders={excelColumnHeaders}
+                disabled={isSubmitting}
+              />
+
               {/* Important Columns Dropdown - Populated from Excel */}
               <div className="md:col-span-2">
                 <label className="block text-xs font-semibold text-slate-500 mb-1 text-left">Important Columns</label>

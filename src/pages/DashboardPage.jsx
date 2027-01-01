@@ -2,12 +2,11 @@
 // import BillableReport from '../components/AgentDashboard/BillableReport';
 import Tracker from '../components/AgentDashboard/Tracker';
 import React, { useMemo, useState, useCallback, useEffect } from 'react';
-import { useSearchParams, useLocation } from 'react-router-dom';
-import { Settings, Lock, File, Calendar } from 'lucide-react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import { Settings, Lock, File, CalendarDays, BookOpen } from 'lucide-react';
 import { MONTHLY_GOAL, SHIFT_START_HOUR, SHIFT_HOURS_COUNT } from '../utils/constants';
 import { isWithinRange, getComparisonRange } from '../utils/dateHelpers';
 import FilterBar from '../components/dashboard/FilterBar';
-import TabsNavigation from '../components/dashboard/TabsNavigation';
 import OverviewTab from '../components/dashboard/overview/OverviewTab';
 import QATrackerReport from '../components/dashboard/QATrackerReport';
 import QAAgentList from '../components/dashboard/QAAgentList';
@@ -16,13 +15,13 @@ import ManagerQCReportsOverview from '../components/dashboard/ManagerQCReportsOv
 import QAAgentDashboard from '../components/QAAgentDashboard/QAAgentDashboard';
 import AssistantManagerDashboard from '../components/dashboard/AssistantManagerDashboard';
 import AdminDashboard from '../components/dashboard/AdminDashboard';
-import AssistantManagerRoster from '../pages/AssistantManagerRoster';
-import UserRosterReport from './UserRosterReport';
 import { useAuth } from '../context/AuthContext'; // Updated to use AuthContext
+import { isOperationsRole, isProjectManagerLike } from '../utils/roles';
 import { useDeviceInfo } from '../hooks/useDeviceInfo';
 import { useUserDropdowns } from '../hooks/useUserDropdowns';
 import BillableReportCommon from '../components/common/BillableReport';
 import AgentBillableReport from '../components/AgentDashboard/AgentBillableReport';
+import KraReport from '../components/dashboard/KraReport';
 
 // Import the split admin components
 import UsersManagement from '../components/dashboard/manage/user/UsersManagement';
@@ -30,12 +29,23 @@ import ProjectsManagement from '../components/dashboard/manage/project/ProjectsM
 import AFDManagement from '../components/dashboard/manage/afd/AFDManagement';
 import ProjectCategory from '../components/dashboard/manage/category/ProjectCategory';
 import UserTrackingView from '../components/common/UserTrackingView';
-import SuperAdminApproval from '../pages/SuperAdminApproval';
 import { fetchUsersList } from '../services/authService';
 import { fetchProjectsList } from '../services/projectService';
 import { toast } from 'react-hot-toast';
-import { getFriendlyErrorMessage } from '../utils/errorMessages';
+import { getFriendlyErrorMessage, showApiError } from '../utils/errorMessages';
 import ErrorMessage from '../components/common/ErrorMessage';
+import AgentTabsNavigation from '../components/AgentDashboard/AgentTabsNavigation';
+import RosterManagement from '../components/roster/RosterManagement';
+import SopLibrary from '../components/sop/SopLibrary';
+import MyProjects from '../components/common/MyProjects';
+import ReportEmails from '../components/dashboard/manage/ReportEmails';
+import MyRoster from '../components/roster/MyRoster';
+import BiometricAttendance from '../components/attendance/BiometricAttendance';
+import QAHoursTracker from '../components/QAAgentDashboard/QAHoursTracker';
+import QATabsNavigation from '../components/QAAgentDashboard/QATabsNavigation';
+import QAIndividualAuditReport from '../components/QAAgentDashboard/QAIndividualAuditReport';
+import SubTabsBar from '../components/common/SubTabsBar';
+import { dashboardTabUrl, isAnalyticsTab } from '../routes/paths';
 
 // Import db if needed for admin operations
 import db from '../utils/db';
@@ -53,12 +63,16 @@ const DashboardPage = ({
     user: currentUser, 
     canManageUsers, 
     canManageProjects, 
-    canViewSalary 
+    canViewSalary,
+    canAccessAgentFilesQc,
+    canAccessQaAgentAudit,
+    canAccessQcReportOverview,
+    canManageUserPermissions,
   } = useAuth();
   const { device_id, device_type } = useDeviceInfo();
   const { dropdowns, loadDropdowns } = useUserDropdowns();
-  const [searchParams] = useSearchParams();
-  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const viewParam = searchParams.get('view');
   const [selectedAgent, setSelectedAgent] = useState(null);
   const emptyDate = '';
@@ -68,49 +82,113 @@ const DashboardPage = ({
   const [comparisonMode, setComparisonMode] = useState('previous_period');
   const role = currentUser?.role_name || '';
   const userRole = currentUser?.user_role || '';
-  const designation = currentUser?.designation || currentUser?.user_designation || '';
-  const roleId = currentUser?.role_id;
-  const designationId = currentUser?.designation_id;
-  const isAdmin = roleId === 2 || String(role).toLowerCase() === 'admin' || String(userRole).toUpperCase() === 'ADMIN' || String(designation).toLowerCase() === 'admin';
-  const isSuperAdmin = roleId === 1;
-  
-  const isAgent = roleId === 6 || String(role).toLowerCase() === 'agent' || String(userRole).toUpperCase() === 'AGENT' || String(designation).toLowerCase() === 'agent';
-  const isQA = roleId === 5 || String(currentUser?.user_designation).toLowerCase() === 'qa' || String(designation).toLowerCase() === 'qa' || String(role).toLowerCase().includes('qa');
-  const isAssistantManager = roleId === 4 || String(designation).toLowerCase() === 'assistant manager' || String(role).toLowerCase().includes('assistant');
-  const isProjectManager = roleId === 3 || String(designation).toLowerCase() === 'project manager' || String(role).toLowerCase().includes('project manager');
-  const canViewTrackerReport = isQA || isAssistantManager || isProjectManager;
-  // Compute activeTab directly from URL to ensure it always matches
-  const params = new URLSearchParams(location.search);
-  const activeTab = params.get('tab') || 'overview';
-  console.log('DashboardPage - Computed activeTab from URL:', activeTab, 'location.search:', location.search);
+  const roleId = Number(currentUser?.role_id ?? currentUser?.user_role_id ?? 0);
+
+  const roleText = String(role).trim().toLowerCase();
+  const userRoleText = String(userRole).trim().toLowerCase();
+
+  // Role-based only — designation is never used for access
+  const isSuperAdmin =
+    roleId === 1 ||
+    roleText.includes('super') ||
+    userRoleText.includes('super');
+
+  const isAdmin =
+    !isSuperAdmin &&
+    (roleId === 2 ||
+      roleText === 'admin' ||
+      userRoleText === 'admin');
+  const isAgent = roleId === 6 || roleText === 'agent' || userRoleText === 'agent';
+  const isQA = roleId === 5 || roleText === 'qa' || roleText.includes('qa');
+  const isTeamLeader = roleId === 7 || roleText.includes('team leader');
+  const isAssistantManager =
+    !isTeamLeader &&
+    (roleId === 4 ||
+      roleText === 'assistant manager' ||
+      (roleText.includes('assistant') && !roleText.includes('team leader')));
+  const canViewAsAm = isAssistantManager || isTeamLeader;
+  const isProjectManager = isProjectManagerLike(roleId, roleText);
+  const isOperations = isOperationsRole(roleId, roleText);
+  const canViewTrackerReport = isQA || canViewAsAm || isProjectManager;
+  const canSeeManageProjects = !isOperations && (isAssistantManager || isQA || canManageProjects);
+  const canSeeManageCategoryAndPermissions =
+    !isOperations && (isSuperAdmin || isAdmin || isProjectManager || isAssistantManager);
+  const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'overview');
   const [adminRequests, setAdminRequests] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
   const [loadingManagedUsers, setLoadingManagedUsers] = useState(false);
   const [managedProjects, setManagedProjects] = useState([]);
   const [loadingManagedProjects, setLoadingManagedProjects] = useState(false);
-  const [adminActiveTab, setAdminActiveTab] = useState('users');
-  const canAccessManage = canManageUsers || canManageProjects || isAdmin;
+  const [adminActiveTab, setAdminActiveTab] = useState(() => searchParams.get('adminTab') || 'users');
+  const [error, setError] = useState(null);
+  const canAccessRoster = isSuperAdmin || isAdmin || isProjectManager || isAssistantManager || isTeamLeader;
+  const canManageReportEmails = isSuperAdmin;
+  // SOP editors use Manage > SOPs; everyone else views SOPs from the main menu.
+  const canManageSops = isSuperAdmin || isAdmin || isProjectManager;
+  const canAccessManage = canManageUsers || canManageProjects || isSuperAdmin || canAccessRoster || isQA;
   const canViewIncentivesTab = isAdmin || userRole === 'FINANCE_HR' || userRole === 'PROJECT_MANAGER' || isSuperAdmin;
   const canViewAdherence = isAdmin || userRole === 'PROJECT_MANAGER' || isQA || isSuperAdmin;
-  const [error, setError] = useState(null);
 
-  // Debug: Log role detection and access control
-  console.log('DashboardPage - Role Detection:', { 
-    roleId, 
-    role, 
-    userRole, 
-    designation, 
-    isAdmin,
-    isSuperAdmin,
-    isAgent,
-    isQA,
-    isAssistantManager,
-    isProjectManager,
-    canManageUsers,
-    canManageProjects,
-    canAccessManage,
-    currentUser: currentUser
-  });
+  // Keep tabs in sync with ?tab= / ?adminTab= query params
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'roster_management') {
+      setSearchParams({ tab: 'manage', adminTab: 'roster' }, { replace: true });
+      setActiveTab('manage');
+      setAdminActiveTab('roster');
+      return;
+    }
+    if (tabParam === 'cosec_mapping') {
+      setSearchParams({ tab: 'biometric_attendance', section: 'mapping' }, { replace: true });
+      setActiveTab('biometric_attendance');
+      return;
+    }
+    if (tabParam && tabParam !== activeTab) {
+      setActiveTab(tabParam);
+    }
+    const adminTabParam = searchParams.get('adminTab');
+    if (adminTabParam && adminTabParam !== adminActiveTab) {
+      setAdminActiveTab(adminTabParam);
+    }
+  }, [searchParams, activeTab, adminActiveTab, setSearchParams]);
+
+  const setManageSubTab = useCallback((subTab) => {
+    setAdminActiveTab(subTab);
+    navigate(dashboardTabUrl('manage', { adminTab: subTab }));
+  }, [navigate]);
+
+  useEffect(() => {
+    if (activeTab !== 'manage') return;
+    const visibleTabs = [
+      ...(canManageUsers || isSuperAdmin || isAdmin || isProjectManager ? ['users'] : []),
+      ...(canSeeManageProjects ? ['projects'] : []),
+      ...(!isOperations && (isAssistantManager || canManageProjects) ? ['afd'] : []),
+      ...(canSeeManageCategoryAndPermissions ? ['category'] : []),
+      ...(canManageUserPermissions ? ['permissions'] : []),
+      ...(canAccessRoster ? ['roster'] : []),
+      ...(canManageSops ? ['sops'] : []),
+    ];
+    if (!visibleTabs.includes(adminActiveTab) && visibleTabs.length > 0) {
+      setManageSubTab(visibleTabs[0]);
+    }
+  }, [activeTab, adminActiveTab, canManageUsers, isSuperAdmin, isAdmin, isAssistantManager, isProjectManager, isQA, canManageProjects, canSeeManageProjects, canSeeManageCategoryAndPermissions, canManageUserPermissions, canAccessRoster, canManageReportEmails, canManageSops, setManageSubTab]);
+
+  useEffect(() => {
+    if (activeTab === 'sops' && canManageSops) {
+      navigate(dashboardTabUrl('manage', { adminTab: 'sops' }), { replace: true });
+    }
+  }, [activeTab, canManageSops, navigate]);
+
+  const setDashboardTab = useCallback((tab) => {
+    setActiveTab(tab);
+    navigate(dashboardTabUrl(tab));
+  }, [navigate]);
+
+  useEffect(() => {
+    if (activeTab === 'task_eod_report') {
+      setDashboardTab('overview');
+    }
+  }, [activeTab, setDashboardTab]);
 
   // Initialize admin data when Manage tab is active
   useEffect(() => {
@@ -131,7 +209,7 @@ const DashboardPage = ({
     try {
       setLoadingManagedProjects(true);
       console.log('[AssistantManager] Loading projects...');
-      const res = await fetchProjectsList(currentUser?.user_id);
+      const res = await fetchProjectsList(currentUser?.user_id, { includeInactive: true });
       console.log('[AssistantManager] fetchProjectsList response:', res);
       if (res.status === 200 || res.status === '200') {
         const projectsArray = Array.isArray(res.data) ? res.data : [];
@@ -156,6 +234,7 @@ const DashboardPage = ({
             project_team_names: ensureArray(p.project_team_names),
             files: p.files || null,
             tasks: p.tasks || [],
+            is_active: p.is_active ?? 1,
             created_at: p.created_at,
             updated_at: p.updated_at,
           };
@@ -163,16 +242,15 @@ const DashboardPage = ({
         console.log('[AssistantManager] Formatted projects:', formatted);
         setManagedProjects(formatted);
       } else {
-        setError(getFriendlyErrorMessage(res.message || 'Failed to load projects'));
-        console.error('[AssistantManager] Error loading projects:', res.message || res);
+        toast.error(getFriendlyErrorMessage(res.message || 'Failed to load projects'));
       }
     } catch (err) {
-      setError(getFriendlyErrorMessage(err));
+      showApiError(err);
       console.error('[AssistantManager] Exception loading projects:', err);
     } finally {
       setLoadingManagedProjects(false);
     }
-  }, [currentUser]);
+  }, [currentUser?.user_id]);
 
   // Load users for Manage → Users tab from backend
   // Fallback no-op for handleResolveRequest to prevent ReferenceError
@@ -189,16 +267,18 @@ const DashboardPage = ({
         setError(getFriendlyErrorMessage('User session invalid. Please log in again.'));
         return;
       }
-      if (!dropdowns.designations || dropdowns.designations.length === 0) {
-        await loadDropdowns();
+      let designationList = dropdowns.designations;
+      if (!designationList?.length) {
+        const data = await loadDropdowns();
+        designationList = data?.designations || designationList || [];
       }
       const res = await fetchUsersList(userId, device_id, device_type);
       if (res.status === 200 || res.status === '200') {
         const usersArray = Array.isArray(res.data) ? res.data : [];
         const formatted = usersArray.map(u => {
           let designationName = u.designation || u.designation_name || '';
-          if (!designationName && u.designation_id && dropdowns.designations) {
-            const designationObj = dropdowns.designations.find(
+          if (!designationName && u.designation_id && designationList?.length) {
+            const designationObj = designationList.find(
               d => d.designation_id === u.designation_id || d.id === u.designation_id
             );
             if (designationObj) {
@@ -235,20 +315,24 @@ const DashboardPage = ({
             qa: u.qa || '',
             address: u.user_address || '',
             tenure: u.user_tenure ?? u.tenure ?? '',
+            joining_date: u.joining_date ? String(u.joining_date).slice(0, 10) : '',
+            company_joining_date: u.company_joining_date ? String(u.company_joining_date).slice(0, 10) : '',
+            biometric_user_id: u.biometric_user_id || '',
+            shift_code: u.shift_code || (Number(u.role_id) === 5 ? 'QA' : 'GENERAL'),
             profile_picture: u.profile_picture || null,
             is_active: u.is_active ?? 1
           };
         });
         setManagedUsers(formatted);
       } else {
-        setError(getFriendlyErrorMessage(res.message || 'Failed to load users'));
+        toast.error(getFriendlyErrorMessage(res.message || 'Failed to load users'));
       }
     } catch (err) {
-      setError(getFriendlyErrorMessage(err));
+      showApiError(err);
     } finally {
       setLoadingManagedUsers(false);
     }
-  }, [currentUser, device_id, device_type, dropdowns.designations, loadDropdowns]);
+  }, [currentUser?.user_id, currentUser?.id, device_id, device_type, loadDropdowns]);
 
   useEffect(() => {
     // Load users ONLY when on the Manage tab AND User Management sub-tab is active AND user has permission
@@ -256,7 +340,7 @@ const DashboardPage = ({
       loadUsers();
     }
     // Load projects for Assistant Manager when switching to projects tab
-    if (activeTab === 'manage' && adminActiveTab === 'projects' && (isAssistantManager || canManageProjects)) {
+    if (activeTab === 'manage' && adminActiveTab === 'projects' && (isAssistantManager || isQA || canManageProjects)) {
       loadProjects();
     }
   }, [activeTab, adminActiveTab, canManageUsers, loadUsers, isAssistantManager, canManageProjects, loadProjects]);
@@ -274,27 +358,21 @@ const DashboardPage = ({
   if (error) {
     return <ErrorMessage message={error} />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || isQA || isAssistantManager) && activeTab === 'tracker_report') {
+  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 8 || isQA || canViewAsAm) && activeTab === 'tracker_report') {
     return <QATrackerReport />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || isQA || isAssistantManager) && activeTab === 'agent_file_report') {
+  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 8) && activeTab === 'qa_hours') {
+    return <QAHoursTracker mode="manager" />;
+  }
+  // Team Leaders do QC like a QA (on agents where they are set as the QA)
+  if (canAccessAgentFilesQc && activeTab === 'agent_file_report') {
     return <QAAgentList />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 4 || roleId === 5) && activeTab === 'qa_agent_audit') {
-    // QA Agent (roleId 5) sees only the Report tab with their own data
-    if (roleId === 5) {
-      const qaAgentName = currentUser?.name || currentUser?.user_name || currentUser?.username || '';
-      return <QAAgentAudit defaultTab="audit_report" hideTabNavigation={true} filterByQAAgent={qaAgentName} />;
-    }
-    // Other roles see both tabs with all data
+  if (canAccessQaAgentAudit && activeTab === 'qa_agent_audit') {
     return <QAAgentAudit />;
   }
-  if ((roleId === 1 || roleId === 2 || roleId === 3 || roleId === 4) && activeTab === 'qc_report_overview') {
+  if (canAccessQcReportOverview && activeTab === 'qc_report_overview') {
     return <ManagerQCReportsOverview />;
-  }
-  if (activeTab === 'roster_report') {
-    console.log('DashboardPage - Early return for roster_report, rendering UserRosterReport');
-    return <UserRosterReport />;
   }
 
   return (
@@ -302,7 +380,7 @@ const DashboardPage = ({
       {/* Debug: Show current active tab */}
       {console.log('[DashboardPage Render] activeTab:', activeTab)}
 
-      {activeTab === 'overview' && (() => {
+      {isAnalyticsTab(activeTab) && (() => {
         const isDefault = !dateRange.start && !dateRange.end;
         let rangeToSend = dateRange;
         if (isDefault && isAgent) {
@@ -319,6 +397,7 @@ const DashboardPage = ({
           const dynamicToday = new Date().toISOString().slice(0, 10);
           rangeToSend = { start: dynamicToday, end: dynamicToday };
         }
+        // Show OverviewTab (dashboard) for admin and project manager
         // Provide empty objects as fallback for analytics and hourlyChartData to prevent ReferenceError
         const emptyAnalytics = {
           prodCurrent: 0,
@@ -332,27 +411,29 @@ const DashboardPage = ({
         };
         const emptyHourlyChartData = [];
         if (isAdmin || isSuperAdmin || isProjectManager) {
-          console.log('DashboardPage - Rendering AdminDashboard for role:', { roleId, isAdmin, isSuperAdmin, isProjectManager });
-          try {
-            return <AdminDashboard />;
-          } catch (error) {
-            console.error('DashboardPage - Error rendering AdminDashboard:', error);
+          return <AdminDashboard initialTab="overview" />;
+        } else if (canViewAsAm) {
+          // Team Leader's My Report (QA hours) has its own block below
+          if (isTeamLeader && activeTab === 'my_hours') return null;
+          return <AssistantManagerDashboard />;
+        } else if (isQA) {
+          // my_roster / my_hours have dedicated blocks below (main menu, not Analytics)
+          if (activeTab === 'my_roster' || activeTab === 'my_hours') return null;
+          return <QAAgentDashboard embedded={true} />;
+        } else if (isAgent) {
+          if (activeTab === 'billable_report' || activeTab === 'kra_report') {
             return (
-              <div className="p-6 bg-white rounded-lg shadow">
-                <h2 className="text-xl font-bold mb-4 text-red-600">Dashboard Error</h2>
-                <p className="text-slate-600">There was an error loading the dashboard. Please refresh the page.</p>
-                <details className="mt-4">
-                  <summary className="cursor-pointer text-sm text-slate-500">Error Details</summary>
-                  <pre className="mt-2 text-xs text-red-600 bg-red-50 p-2 rounded">{error.toString()}</pre>
-                </details>
+              <div className="max-w-7xl mx-auto mt-2">
+                <AgentTabsNavigation activeTab={activeTab} setActiveTab={setDashboardTab} />
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mt-4">
+                  {activeTab === 'billable_report' && <AgentBillableReport hideTabBar />}
+                  {activeTab === 'kra_report' && <KraReport />}
+                </div>
               </div>
             );
           }
-        } else if (isAssistantManager) {
-          return <AssistantManagerDashboard />;
-        } else if (isQA) {
-          return <QAAgentDashboard embedded={true} />;
-        } else if (isAgent) {
+          // my_roster has a dedicated block below; other agent analytics tabs use OverviewTab
+          if (activeTab === 'my_roster') return null;
           return (
             <OverviewTab
               analytics={emptyAnalytics}
@@ -374,82 +455,23 @@ const DashboardPage = ({
         }
       })()}
 
-      {/* Agent Billable Report tab and view */}
-      {activeTab === 'billable_report' && isAgent && (
-        <div className="max-w-7xl mx-auto mt-2">
-          {/* Navigation Tab Card */}
-          <div className="bg-white rounded-xl shadow-sm border border-blue-100 p-2 mb-2">
-            {/* Tab navigation bar component or markup here */}
-            {/* If AgentBillableReport renders the tab bar, you may need to move it out and render here instead */}
-          </div>
-          {/* Filter and Table Card */}
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
-            <AgentBillableReport hideTabBar />
-          </div>
-        </div>
-      )}
+      {/* Remove agent_dashboard navigation panel for agents */}
 
-      {/* Roster Report tab for QA Agent and Agent roles */}
-      {(() => {
-        console.log('DashboardPage - QA/Agent Roster Report Check:', { activeTab, isAgent, isQA, shouldRender: activeTab === 'roster_report' && (isAgent || isQA) });
-        return activeTab === 'roster_report' && (isAgent || isQA) && (
-          <div className="max-w-7xl mx-auto mt-2">
-            {/* Filter and Table Card */}
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
-              <UserRosterReport />
-            </div>
-          </div>
-        );
-      })()}
 
-      {/* User Monthly Report tab and view for Assistant Manager */}
-      {activeTab === 'user_monthly_report' && isAssistantManager && (
-        <div className="max-w-7xl mx-auto mt-2">
-          {/* Navigation Tab Card */}
-          <AssistantManagerTabsNavigation activeTab={activeTab} setActiveTab={setActiveTab} />
-          {/* Gap between cards */}
-          <div className="h-4" />
-          {/* Filter and Table Card */}
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
-            <UserMonthlyReport />
-          </div>
-        </div>
-      )}
 
-      {/* Roster Report tab for management roles */}
-      {activeTab === 'roster_report' && (isAssistantManager || isProjectManager || isAdmin || isSuperAdmin) && (
-        <div className="max-w-7xl mx-auto mt-2">
-          {/* Navigation Tab Card */}
-          <TabsNavigation 
-            activeTab={activeTab} 
-            setActiveTab={setActiveTab}
-            isAgent={isAgent}
-            isQA={isQA}
-            isAdmin={isAdmin}
-            isAssistantManager={isAssistantManager}
-            isProjectManager={isProjectManager}
-            isSuperAdmin={isSuperAdmin}
-            canViewIncentivesTab={canViewIncentivesTab}
-            canViewAdherence={canViewAdherence}
-          />
-          {/* Gap between cards */}
-          <div className="h-4" />
-          {/* Filter and Table Card */}
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
-            <UserRosterReport />
-          </div>
-        </div>
-      )}
+      {/* Billable Report / Analytics tabs — handled above via AdminDashboard / AssistantManagerDashboard / QAAgentDashboard */}
 
-      {/* Agent's Files & QC Report tab for Assistant Manager and QA */}
-      {activeTab === 'agent_file_report' && (isAssistantManager || isQA) && (
+      {/* User Monthly Report — handled by role dashboards via ?tab=user_monthly_report */}
+
+      {/* Agent's Files & QC Report tab for Assistant Manager and QA (not Team Leader) */}
+      {activeTab === 'agent_file_report' && canAccessAgentFilesQc && (
         <div className="max-w-7xl mx-auto mt-6">
           <QAAgentList />
         </div>
       )}
 
-      {/* Tracker Report tab for Assistant Manager and QA */}
-      {activeTab === 'tracker_report' && (isAssistantManager || isQA) && (
+      {/* Tracker Report tab for Assistant Manager, Team Leader and QA */}
+      {activeTab === 'tracker_report' && (canViewAsAm || isQA) && (
         <div className="max-w-7xl mx-auto mt-6">
           <QATrackerReport />
         </div>
@@ -470,119 +492,53 @@ const DashboardPage = ({
                 </div>
               </div>
             </div>
-              
-            {/* Admin Tabs Navigation - Show tabs but they'll display permission messages if no access */}
-            <div className="flex overflow-x-auto border-b border-slate-200 mb-6 scrollbar-hide">
-              <button 
-                onClick={() => setAdminActiveTab('users')}
-                className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${
-                  adminActiveTab === 'users' 
-                    ? 'border-blue-600 text-blue-700' 
-                    : 'border-transparent text-slate-500 hover:text-slate-700'
-                }`}
-              >
-                User Management
-              </button>
-              {/* Show Projects & Targets tab for Assistant Manager */}
-              {(isAssistantManager || canManageProjects) && (
-                <button 
-                  onClick={() => setAdminActiveTab('projects')}
-                  className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${
-                    adminActiveTab === 'projects' 
-                      ? 'border-blue-600 text-blue-700' 
-                      : 'border-transparent text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  Projects & Targets
-                </button>
-              )}
-              {/* AFD Management tab */}
-              {(isAssistantManager || canManageProjects) && (
-                <button 
-                  onClick={() => setAdminActiveTab('afd')}
-                  className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${
-                    adminActiveTab === 'afd' 
-                      ? 'border-blue-600 text-blue-700' 
-                      : 'border-transparent text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  AFD Management
-                </button>
-              )}
-              {/* Project Category tab */}
-              <button 
-                onClick={() => setAdminActiveTab('category')}
-                className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${
-                  adminActiveTab === 'category' 
-                    ? 'border-blue-600 text-blue-700' 
-                    : 'border-transparent text-slate-500 hover:text-slate-700'
-                }`}
-              >
-                Project Category
-              </button>
-              {/* User Permission tab */}
-              <button 
-                onClick={() => setAdminActiveTab('permissions')}
-                className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${
-                  adminActiveTab === 'permissions' 
-                    ? 'border-blue-600 text-blue-700' 
-                    : 'border-transparent text-slate-500 hover:text-slate-700'
-                }`}
-              >
-                User Permission
-              </button>
-              {/* Roster Management - Super Admin Only */}
-              {(() => {
-                console.log('DashboardPage - Roster Tab Button Check:', { isSuperAdmin, adminActiveTab, roleId: currentUser?.role_id });
-                return isSuperAdmin && (
-                  <button 
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      console.log('DashboardPage - Clicking Roster Management tab');
-                      console.log('Current adminActiveTab before click:', adminActiveTab);
-                      setAdminActiveTab('roster-management');
-                      console.log('Set adminActiveTab to roster-management');
-                    }}
-                    className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap flex items-center gap-2 ${
-                      adminActiveTab === 'roster-management' 
-                        ? 'border-blue-600 text-blue-700' 
-                        : 'border-transparent text-slate-500 hover:text-slate-700'
-                    }`}
-                  >
-                    <Calendar className="w-4 h-4" />
-                    Roster Management
-                  </button>
-                );
-              })()}
 
-              {/* Roster - Admin, Project Manager, Assistant Manager */}
-              {(() => {
-                const roleId = Number(currentUser?.role_id);
-                const showRosterTab = [2, 3, 4].includes(roleId);
-                console.log('DashboardPage - Roster Tab Check:', { roleId, showRosterTab, adminActiveTab });
-                return showRosterTab && (
-                  <button 
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      console.log('DashboardPage - Clicking Roster tab');
-                      setAdminActiveTab('roster');
-                    }}
-                    className={`px-6 py-3 font-medium text-sm transition-colors border-b-2 whitespace-nowrap flex items-center gap-2 ${
-                      adminActiveTab === 'roster' 
-                        ? 'border-blue-600 text-blue-700' 
-                        : 'border-transparent text-slate-500 hover:text-slate-700'
-                    }`}
-                  >
-                    <Calendar className="w-4 h-4" />
-                    Roster
-                  </button>
-                );
-              })()}
-            </div>
+            {/* Admin Tabs Navigation */}
+            <SubTabsBar
+              className="mb-6"
+              bordered
+              activeTab={adminActiveTab}
+              onChange={setManageSubTab}
+              tabs={[
+                {
+                  id: 'sops',
+                  label: 'ORG SOPs',
+                  icon: BookOpen,
+                  hidden: !canManageSops,
+                },
+                {
+                  id: 'users',
+                  label: 'User Management',
+                  hidden: !(canManageUsers || isSuperAdmin || isAdmin || isProjectManager),
+                },
+                {
+                  id: 'projects',
+                  label: 'Projects & Targets',
+                  hidden: !canSeeManageProjects,
+                },
+                {
+                  id: 'afd',
+                  label: 'AFD Management',
+                  hidden: !canSeeManageProjects,
+                },
+                {
+                  id: 'category',
+                  label: 'Project Category',
+                  hidden: !canSeeManageCategoryAndPermissions,
+                },
+                {
+                  id: 'permissions',
+                  label: 'User Permission',
+                  hidden: !canManageUserPermissions,
+                },
+                {
+                  id: 'roster',
+                  label: 'Roster Management',
+                  icon: CalendarDays,
+                  hidden: !canAccessRoster,
+                },
+              ]}
+            />
 
             {/* Admin Tab Content */}
             {adminActiveTab === 'users' && (
@@ -633,6 +589,26 @@ const DashboardPage = ({
                   potentialAPMs={potentialAPMs}
                   potentialQAs={potentialQAs}
                 />
+              ) : isQA || isAssistantManager ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950">
+                    <p className="text-sm font-bold">Task SOP access</p>
+                    <p className="text-xs mt-0.5">
+                      You can open tasks to add, edit draft, discard, or approve Task SOPs.
+                      Project and task fields stay view-only unless you have project manage permission.
+                    </p>
+                  </div>
+                  <ProjectsManagement
+                    projects={managedProjects}
+                    onUpdateProjects={setManagedProjects}
+                    loading={loadingManagedProjects}
+                    loadProjects={loadProjects}
+                    potentialOwners={potentialOwners}
+                    potentialAPMs={potentialAPMs}
+                    potentialQAs={potentialQAs}
+                    readOnly={true}
+                  />
+                </div>
               ) : (
                 <div className="p-12 text-center">
                   <div className="w-16 h-16 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-4">
@@ -641,20 +617,6 @@ const DashboardPage = ({
                   <h3 className="font-bold text-xl mb-2 text-slate-800">View Only Access</h3>
                   <p className="text-slate-600 mb-4">You can view project information but don't have permission to make changes.</p>
                   <p className="text-sm text-slate-500">Contact your administrator if you need edit access.</p>
-                  
-                  {/* Show read-only view */}
-                  <div className="mt-8">
-                    <ProjectsManagement
-                      projects={managedProjects}
-                      onUpdateProjects={setManagedProjects}
-                      loading={loadingManagedProjects}
-                      loadProjects={loadProjects}
-                      potentialOwners={potentialOwners}
-                      potentialAPMs={potentialAPMs}
-                      potentialQAs={potentialQAs}
-                      readOnly={true}
-                    />
-                  </div>
                 </div>
               )
             )}
@@ -667,34 +629,53 @@ const DashboardPage = ({
               <ProjectCategory />
             )}
             
-            {adminActiveTab === 'permissions' && (
+            {adminActiveTab === 'permissions' && canManageUserPermissions && (
               <UserTrackingView />
             )}
-            
-            {adminActiveTab === 'roster' && isSuperAdmin && (
-              (() => {
-                console.log('DashboardPage - Rendering SuperAdminApproval component');
-                return <SuperAdminApproval />;
-              })()
+
+            {adminActiveTab === 'roster' && canAccessRoster && (
+              <RosterManagement />
             )}
 
-            {adminActiveTab === 'roster-management' && isSuperAdmin && (
-              (() => {
-                console.log('DashboardPage - Rendering SuperAdminApproval component for roster-management');
-                return <SuperAdminApproval />;
-              })()
-            )}
-
-            {adminActiveTab === 'roster' && [2, 3, 4].includes(Number(currentUser?.role_id)) && (
-              (() => {
-                console.log('DashboardPage - Rendering AssistantManagerRoster component');
-                return <AssistantManagerRoster />;
-              })()
+            {adminActiveTab === 'sops' && canManageSops && (
+              <SopLibrary />
             )}
           </div>
         </div>
       )}
 
+      {/* My Roster — Agent & QA read-only (standalone, no analytics sub-tabs) */}
+      {activeTab === 'report_emails' && canManageReportEmails && (
+        <div className="max-w-7xl mx-auto mt-2">
+          <ReportEmails />
+        </div>
+      )}
+
+      {activeTab === 'my_projects' && (isQA || isTeamLeader) && <MyProjects />}
+
+      {activeTab === 'sops' && !canManageSops && (
+        <div className="max-w-7xl mx-auto mt-2">
+          <SopLibrary />
+        </div>
+      )}
+
+      {activeTab === 'my_roster' && (isAgent || isQA) && (
+        <div className="max-w-7xl mx-auto mt-2">
+          <MyRoster />
+        </div>
+      )}
+
+      {activeTab === 'my_hours' && (isQA || isTeamLeader) && (
+        <div className="max-w-7xl mx-auto mt-2">
+          <QAHoursTracker mode="self" />
+        </div>
+      )}
+
+      {activeTab === 'biometric_attendance' && (
+        <BiometricAttendance />
+      )}
+
+      {/* Show message if user tries to access Manage tab without permission */}
       {activeTab === 'manage' && !canAccessManage && (
         <div className="bg-white p-6 rounded-lg shadow">
           <h2 className="text-xl font-bold mb-4 text-red-600">Access Denied</h2>

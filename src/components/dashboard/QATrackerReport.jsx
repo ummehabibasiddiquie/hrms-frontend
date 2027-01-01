@@ -4,17 +4,31 @@
  * Description: QA Tracker Report - Shows tracker entries for assigned agents with filters
  */
 import React, { useEffect, useState, useMemo } from "react";
-import { format } from "date-fns";
-import { Download, Filter, FileDown, Users as UsersIcon, Calendar, RotateCcw, RefreshCw, Edit, Trash2, X, ChevronDown, Briefcase, ListTodo, Info, Plus, ListChecks, Clock, TrendingUp, Target } from "lucide-react";
+import { Download, Filter, FileDown, Users as UsersIcon, Calendar, RotateCcw, RefreshCw, Edit, Trash2, X, ChevronDown, ChevronUp, ChevronsUpDown, Briefcase, ListTodo, Info, Plus, ListChecks, Clock, TrendingUp, Target, FileText } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { downloadCSV, jsonToCSV } from "../../utils/csvExport";
 import api from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
+import { isOperationsRole, isProjectManagerLike } from "../../utils/roles";
 import { log, logError } from "../../config/environment";
 import { useDeviceInfo } from "../../hooks/useDeviceInfo";
 import { DateRangePicker } from "../common/CustomCalendar";
 import MultiSelectWithCheckbox from "../common/MultiSelectWithCheckbox";
 import SearchableSelect from "../common/SearchableSelect";
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from "../ui/pagination";
+import TaskEODReport from "./TaskEODReport";
+import { useRoutedSubTab } from "../../hooks/useRoutedDashboardTab";
+import SubTabsBar from "../common/SubTabsBar";
+import { formatISTDateTimeParts, getISTParts, todayISTISO } from "../../utils/dateTimeIST";
+
 
 // Helper to get today's date in YYYY-MM-DD format
 const getTodayDate = () => {
@@ -22,44 +36,74 @@ const getTodayDate = () => {
   return today.toISOString().split('T')[0];
 };
 
+const DEFAULT_PAGE_SIZE = 20;
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+
 const QATrackerReport = () => {
   const { user } = useAuth();
   const { device_id, device_type } = useDeviceInfo();
+
+  // Sub-tab state synced to ?subtab= (e.g. /dashboard?tab=tracker_report&subtab=task_eod_report)
+  const [activeSubTab, setActiveSubTab] = useRoutedSubTab('tracker_report', {
+    parentTab: 'tracker_report',
+  });
   
-  // Check if user is QA agent (QA agents should not see edit/delete actions)
-  const roleId = user?.role_id;
-  const role = user?.role_name || user?.role || '';
-  const designation = user?.designation || user?.user_designation || '';
-  const isQAAgent = roleId === 5 || 
-                    String(designation).toLowerCase() === 'qa' || 
-                    String(role).toLowerCase().includes('qa');
+  // Role-based only — designation is never used for access
+  const roleId = Number(user?.role_id ?? user?.user_role_id ?? 0);
+  const role = String(user?.role_name || user?.role || '').toLowerCase().trim();
+  const isQAAgent = roleId === 5 || role === 'qa' || role.includes('qa');
+  const isTeamLeader = roleId === 7 || role.includes('team leader');
+  const isAssistantManager =
+    !isTeamLeader &&
+    (roleId === 4 || role === 'assistant manager' || (role.includes('assistant') && !role.includes('team leader')));
+  const canMutateTracker = !isQAAgent && !isTeamLeader && !isOperationsRole(roleId, role);
   
   // Check if user is PM, Admin, or Super Admin (for team filter visibility)
-  const isProjectManager = roleId === 3 || String(designation).toLowerCase() === 'project manager' || String(role).toLowerCase().includes('project manager');
-  const isAdmin = roleId === 1 || String(role).toLowerCase() === 'admin' || String(designation).toLowerCase() === 'admin';
-  const isSuperAdmin = String(role).toLowerCase().includes('super') || String(designation).toLowerCase().includes('super');
+  const isProjectManager = isProjectManagerLike(roleId, role);
+  const isAdmin = roleId === 1 || roleId === 2 || role === 'admin' || role === 'super admin';
+  const isSuperAdmin = roleId === 1 || role.includes('super');
   const canViewTeamFilter = isProjectManager || isAdmin || isSuperAdmin;
+  const isAgent = roleId === 6 || role === 'agent';
+  const canAccessTaskEODReport = !isAgent;
   
   const [trackers, setTrackers] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, _setError] = useState("");
   const [apiTotals, setApiTotals] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [itemsPerPage, setItemsPerPage] = useState(DEFAULT_PAGE_SIZE);
+  const [pagination, setPagination] = useState({
+    currentPage: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    totalRecords: 0,
+    totalPages: 1,
+    hasPrevious: false,
+    hasNext: false,
+  });
+  const [sortBy, setSortBy] = useState("date_time");
+  const [sortDir, setSortDir] = useState("desc");
 
   // Filter states
   const [selectedAgents, setSelectedAgents] = useState([]);
   const [selectedTeams, setSelectedTeams] = useState('');
   const [selectedProject, setSelectedProject] = useState('');
-  const [selectedTask, setSelectedTask] = useState('');
+  const [selectedTasks, setSelectedTasks] = useState([]);
   const [startDate, setStartDate] = useState(getTodayDate());
   const [endDate, setEndDate] = useState(getTodayDate());
-  const [summary, setSummary] = useState([]);
+  const [_summary, setSummary] = useState([]);
+
+  useEffect(() => {
+    if (activeSubTab === 'task_eod_report' && !canAccessTaskEODReport) {
+      setActiveSubTab('tracker_report');
+    }
+  }, [activeSubTab, canAccessTaskEODReport, setActiveSubTab]);
   
   // Edit modal dropdown states
   const [showEditProjectDropdown, setShowEditProjectDropdown] = useState(false);
   const [showEditTaskDropdown, setShowEditTaskDropdown] = useState(false);
 
   // Store per-hour targets from dropdown API
-  const [dropdownTaskMap, setDropdownTaskMap] = useState({});
+  const [dropdownTaskMap, _setDropdownTaskMap] = useState({});
 
   // Edit modal states
   const [showEditModal, setShowEditModal] = useState(false);
@@ -77,7 +121,7 @@ const QATrackerReport = () => {
     tracker_file: null,
   });
   const [editFilePreview, setEditFilePreview] = useState(null);
-  const [editFileBase64, setEditFileBase64] = useState(null);
+  const [_editFileBase64, setEditFileBase64] = useState(null);
   const [editFileError, setEditFileError] = useState("");
   const [loadingEditData, setLoadingEditData] = useState(false);
   const [submittingEdit, setSubmittingEdit] = useState(false);
@@ -106,13 +150,13 @@ const QATrackerReport = () => {
   const [addFileError, setAddFileError] = useState("");
   const [loadingAddData, setLoadingAddData] = useState(false);
   const [submittingAdd, setSubmittingAdd] = useState(false);
-  const [addProductionError, setAddProductionError] = useState("");
+  const [_addProductionError, setAddProductionError] = useState("");
   const [addTouched, setAddTouched] = useState({});
   const [addErrors, setAddErrors] = useState({});
 
   // Users list for agent dropdown filter
   const [usersList, setUsersList] = useState([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [_loadingUsers, setLoadingUsers] = useState(false);
 
   // Teams list for team dropdown filter
   const [teamsList, setTeamsList] = useState([]);
@@ -182,6 +226,7 @@ const QATrackerReport = () => {
       setLoadingUsers(true);
       console.log('[QATrackerReport] fetchUsers called with teamId:', teamId);
       log('[QATrackerReport] Fetching agents list for agent filter');
+      // Agent list uses rolling 3-month leaver window (no date_from → listing mode).
       const payload = {
         logged_in_user_id: user?.user_id,
         dropdown_type: "agent"
@@ -196,11 +241,13 @@ const QATrackerReport = () => {
       const res = await api.post("/dropdown/get", payload);
       const agents = res.data?.data || [];
       console.log('[QATrackerReport] Agents received from API:', agents.length);
+      console.log('[QATrackerReport] First agent sample:', agents[0]);
       const sortedAgents = agents
         .filter(a => a.label && a.user_id)
         .sort((a, b) => a.label.localeCompare(b.label));
       setUsersList(sortedAgents);
       console.log('[QATrackerReport] Agents list updated:', sortedAgents.length);
+      console.log('[QATrackerReport] Udit Kamani in list:', sortedAgents.find(a => a.user_id === 135));
       log('[QATrackerReport] Agents fetched successfully:', sortedAgents.length);
     } catch (error) {
       console.error('[QATrackerReport] Error fetching agents:', error);
@@ -260,56 +307,115 @@ const QATrackerReport = () => {
     }
   };
 
+  const buildTrackerPayload = ({ includePagination = true, page = currentPage, pageSize = itemsPerPage } = {}) => {
+    const payload = {
+      logged_in_user_id: user?.user_id,
+      device_id: device_id,
+      device_type: device_type
+    };
+
+    if (startDate) payload.date_from = startDate;
+    if (endDate) payload.date_to = endDate;
+    if (!startDate && !endDate) {
+      const today = getTodayDate();
+      payload.date_from = today;
+      payload.date_to = today;
+    }
+
+    if (selectedAgents.length > 0) {
+      payload.user_id = selectedAgents.map(id => Number(id));
+    }
+
+    if (selectedTeams) {
+      payload.team_id = Number(selectedTeams);
+    }
+
+    if (selectedProject) {
+      payload.project_id = Number(selectedProject);
+    }
+
+    if (selectedTasks.length > 0) {
+      const taskIds = selectedTasks
+        .map((id) => Number(id))
+        .filter((id) => Number.isFinite(id) && id > 0);
+      if (taskIds.length > 0) {
+        payload.task_ids = taskIds;
+        payload.task_id = taskIds;
+      }
+    }
+
+    payload.sort_by = sortBy;
+    payload.sort_dir = sortDir;
+
+    if (includePagination) {
+      payload.paginate = true;
+      payload.page = page;
+      payload.page_size = pageSize;
+    }
+
+    return payload;
+  };
+
+  const getPaginationState = (paginationData, fallbackPage = currentPage, fallbackPageSize = itemsPerPage, trackerCount = 0) => {
+    if (!paginationData) {
+      const totalPages = trackerCount > 0 ? Math.ceil(trackerCount / fallbackPageSize) : 1;
+      return {
+        currentPage: fallbackPage,
+        pageSize: fallbackPageSize,
+        totalRecords: trackerCount,
+        totalPages,
+        hasPrevious: fallbackPage > 1,
+        hasNext: fallbackPage < totalPages,
+      };
+    }
+
+    return {
+      currentPage: paginationData.current_page || fallbackPage,
+      pageSize: paginationData.page_size || fallbackPageSize,
+      totalRecords: paginationData.total_records || 0,
+      totalPages: paginationData.total_pages || 1,
+      hasPrevious: Boolean(paginationData.has_previous),
+      hasNext: Boolean(paginationData.has_next),
+    };
+  };
+
   // Fetch trackers and summary from tracker/view API with filters
-  const fetchData = async () => {
+  const fetchData = async ({ page = currentPage, pageSize = itemsPerPage, includePagination = true } = {}) => {
     try {
       setLoading(true);
-      let payload = {
-        logged_in_user_id: user?.user_id,
-        device_id: device_id,
-        device_type: device_type
-      };
-      
-      if (startDate) payload.date_from = startDate;
-      if (endDate) payload.date_to = endDate;
-      if (!startDate && !endDate) {
-        const today = getTodayDate();
-        payload.date_from = today;
-        payload.date_to = today;
-      }
-      
-      if (selectedAgents.length > 0) {
-        payload.user_id = selectedAgents.map(id => Number(id));
-      }
-      
-      if (selectedTeams) {
-        payload.team_id = Number(selectedTeams);
-      }
-      
-      if (selectedProject) {
-        payload.project_id = Number(selectedProject);
-      }
-      
-      if (selectedTask) {
-        payload.task_id = Number(selectedTask);
-      }
-      
+      let payload = buildTrackerPayload({ includePagination, page, pageSize });
+
       log('[QATrackerReport] Fetching tracker data with payload:', payload);
       const res = await api.post("/tracker/view", payload);
       const data = res.data?.data || {};
       const fetchedTrackers = Array.isArray(data.trackers) ? data.trackers : [];
       setTrackers(fetchedTrackers);
       setSummary(Array.isArray(data.month_summary) ? data.month_summary : []);
-      if (data.totals) {
-        setApiTotals(data.totals);
+      setApiTotals(data.totals || null);
+
+      if (includePagination) {
+        const nextPagination = getPaginationState(data.pagination, page, pageSize, fetchedTrackers.length);
+        setPagination(nextPagination);
+
+        if (nextPagination.currentPage !== currentPage) {
+          setCurrentPage(nextPagination.currentPage);
+        }
       }
+
       log('[QATrackerReport] Fetched trackers:', fetchedTrackers.length, 'totals:', data.totals);
     } catch (err) {
       logError('[QATrackerReport] Error fetching tracker/view:', err);
-      toast.error("Failed to load tracker data");
+      toast.error(err.response?.data?.message || "Failed to load tracker data");
       setTrackers([]);
       setSummary([]);
       setApiTotals(null);
+      setPagination(prev => ({
+        ...prev,
+        totalRecords: 0,
+        totalPages: 1,
+        hasPrevious: false,
+        hasNext: false,
+      }));
     } finally {
       setLoading(false);
     }
@@ -327,11 +433,12 @@ const QATrackerReport = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.user_id, device_id, device_type]);
 
-  // Refetch agents when team selection changes
+  // Refetch agents when team changes (3-month listing; not tied to report date range)
   useEffect(() => {
     if (!user?.user_id) return;
     
     console.log('[QATrackerReport] Team selection changed:', selectedTeams);
+    setCurrentPage(1);
     
     if (selectedTeams) {
       console.log('[QATrackerReport] Fetching agents for team_id:', selectedTeams);
@@ -350,14 +457,7 @@ const QATrackerReport = () => {
       fetchData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.user_id, device_id, device_type, startDate, endDate, selectedAgents, selectedTeams, selectedProject, selectedTask]);
-
-  // Clear selected task when project changes
-  useEffect(() => {
-    if (selectedProject) {
-      setSelectedTask('');
-    }
-  }, [selectedProject]);
+  }, [user?.user_id, device_id, device_type, startDate, endDate, selectedAgents, selectedTeams, selectedProject, selectedTasks, currentPage, itemsPerPage, sortBy, sortDir]);
 
   // Filter tasks based on selected project for cascading dropdown
   const filteredTasksList = useMemo(() => {
@@ -367,37 +467,29 @@ const QATrackerReport = () => {
     return tasksList.filter(task => String(task.project_id) === String(selectedProject));
   }, [tasksList, selectedProject]);
 
-  // Format date and time to display format
-  const formatDateTime = (dateTimeStr) => {
-    if (!dateTimeStr) return { date: '-', time: '-' };
-    
-    try {
-      const dt = new Date(dateTimeStr);
-      if (isNaN(dt.getTime())) return { date: '-', time: '-' };
-      
-      const day = dt.getUTCDate();
-      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const month = monthNames[dt.getUTCMonth()];
-      const year = dt.getUTCFullYear();
-      const date = `${day}/${month}/${year}`;
-      
-      let hours = dt.getUTCHours();
-      const minutes = String(dt.getUTCMinutes()).padStart(2, '0');
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12 || 12;
-      const time = `${hours}:${minutes} ${ampm}`;
-      
-      return { date, time };
-    } catch (error) {
-      return { date: '-', time: '-' };
-    }
-  };
+  // Format date and time in IST (Asia/Kolkata)
+  const formatDateTime = (dateTimeStr) => formatISTDateTimeParts(dateTimeStr);
 
   // Format number to 2 decimal places
   const formatDecimal = (value) => {
     if (value === null || value === undefined || value === '') return '0.00';
     const num = Number(value);
     return isNaN(num) ? '0.00' : num.toFixed(2);
+  };
+
+  const formatWorkedHours = (hours, minutes) => {
+    let totalMins = null;
+    if (minutes != null && minutes !== '' && !Number.isNaN(Number(minutes))) {
+      totalMins = Math.max(0, Math.floor(Number(minutes)));
+    } else if (hours != null && hours !== '' && !Number.isNaN(Number(hours))) {
+      totalMins = Math.max(0, Math.round(Number(hours) * 60));
+    }
+    if (totalMins == null) return '—';
+    const h = Math.floor(totalMins / 60);
+    const m = totalMins % 60;
+    if (h <= 0) return `${m} min`;
+    if (m === 0) return h === 1 ? '1 hour' : `${h} hours`;
+    return `${h} hour${h === 1 ? '' : 's'} ${m} min`;
   };
 
   // Custom Dropdown Component for Edit Modal (single select)
@@ -467,10 +559,118 @@ const QATrackerReport = () => {
     setSelectedAgents([]);
     setSelectedTeams('');
     setSelectedProject('');
-    setSelectedTask('');
+    setSelectedTasks([]);
     setStartDate(today);
     setEndDate(today);
+    setSortBy("date_time");
+    setSortDir("desc");
+    setCurrentPage(1);
   };
+
+  const handleSort = (column) => {
+    if (sortBy === column) {
+      setSortDir((dir) => (dir === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(column);
+      setSortDir(column === "date_time" ? "desc" : "asc");
+    }
+    setCurrentPage(1);
+  };
+
+  const handleStartDateChange = (value) => {
+    setCurrentPage(1);
+    setStartDate(value);
+  };
+
+  const handleEndDateChange = (value) => {
+    setCurrentPage(1);
+    setEndDate(value);
+  };
+
+  const handleAgentsChange = (value) => {
+    setCurrentPage(1);
+    setSelectedAgents(value);
+  };
+
+  const handleTeamChange = (value) => {
+    setCurrentPage(1);
+    setSelectedTeams(value);
+  };
+
+  const handleProjectChange = (value) => {
+    setCurrentPage(1);
+    setSelectedProject(value);
+    setSelectedTasks((prev) => {
+      if (!value) return [];
+      const allowed = new Set(
+        tasksList
+          .filter((task) => String(task.project_id) === String(value))
+          .map((task) => String(task.task_id))
+      );
+      return prev.filter((id) => allowed.has(String(id)));
+    });
+  };
+
+  const handleTaskChange = (value) => {
+    setCurrentPage(1);
+    setSelectedTasks(Array.isArray(value) ? value : value ? [value] : []);
+  };
+
+  const handlePageChange = (page) => {
+    if (page < 1 || page > pagination.totalPages || page === currentPage) {
+      return;
+    }
+
+    setCurrentPage(page);
+  };
+
+  const handleItemsPerPageChange = (value) => {
+    const nextPageSize = Number(value);
+    setItemsPerPage(nextPageSize);
+    setCurrentPage(1);
+  };
+
+  const pageNumbers = useMemo(() => {
+    const totalPages = pagination.totalPages;
+    const pages = [];
+
+    if (totalPages <= 7) {
+      for (let page = 1; page <= totalPages; page += 1) {
+        pages.push(page);
+      }
+      return pages;
+    }
+
+    pages.push(1);
+
+    if (currentPage > 3) {
+      pages.push('ellipsis-start');
+    }
+
+    const middleStart = Math.max(2, currentPage - 1);
+    const middleEnd = Math.min(totalPages - 1, currentPage + 1);
+
+    for (let page = middleStart; page <= middleEnd; page += 1) {
+      if (!pages.includes(page)) {
+        pages.push(page);
+      }
+    }
+
+    if (currentPage < totalPages - 2) {
+      pages.push('ellipsis-end');
+    }
+
+    if (!pages.includes(totalPages)) {
+      pages.push(totalPages);
+    }
+
+    return pages;
+  }, [currentPage, pagination.totalPages]);
+
+  const pageStartRecord = pagination.totalRecords === 0
+    ? 0
+    : ((pagination.currentPage - 1) * pagination.pageSize) + 1;
+  const pageEndRecord = Math.min(pagination.currentPage * pagination.pageSize, pagination.totalRecords);
 
   // Handle open add tracker modal
   const handleOpenAddModal = async () => {
@@ -509,57 +709,63 @@ const QATrackerReport = () => {
 
   // Handle add form field changes
   const handleAddFieldChange = (field, value) => {
-    setAddFormData(prev => ({ ...prev, [field]: value }));
+    setAddFormData(prev => {
+      const next = { ...prev, [field]: value };
+      if (field === 'project_id') {
+        next.task_id = "";
+        next.base_target = "";
+      }
+      return next;
+    });
     setAddTouched(prev => ({ ...prev, [field]: true }));
-    
+
     if (field === 'production') {
       setAddProductionError("");
     }
-    
-    if (field === 'agent_id' && value) {
-      const selectedAgent = usersList.find(u => String(u.user_id) === String(value));
-      log('[QATrackerReport] Agent changed:', value, 'Selected agent:', selectedAgent);
-      if (selectedAgent && addFormData.task_id) {
-        const project = addProjects.find(p => String(p.project_id) === String(addFormData.project_id));
-        const task = project?.tasks?.find(t => String(t.task_id) === String(addFormData.task_id));
-        log('[QATrackerReport] Task for recalc:', task);
-        const userTenure = selectedAgent.user_tenure || selectedAgent.tenure || 1;
-        log('[QATrackerReport] User tenure:', userTenure);
-        if (task && userTenure) {
-          const perHourTarget = task.task_target || task.per_hour_target || task.target || task.label_value || 0;
-          const calculated = Number(perHourTarget) * Number(userTenure);
-          log('[QATrackerReport] Recalculated base target:', calculated, 'per hour:', perHourTarget, 'tenure:', userTenure);
-          setAddFormData(prev => ({ ...prev, base_target: calculated.toFixed(2) }));
-        }
-      }
-    }
-    
+
     if (field === 'project_id') {
       const project = addProjects.find(p => String(p.project_id) === String(value));
       setAddTasks(project?.tasks || []);
-      setAddFormData(prev => ({ ...prev, task_id: "", base_target: "" }));
     }
-    
-    if (field === 'task_id' && value) {
-      const project = addProjects.find(p => String(p.project_id) === String(addFormData.project_id));
-      const task = project?.tasks?.find(t => String(t.task_id) === String(value));
-      log('[QATrackerReport] Task changed in add modal:', value, 'Task found:', task);
-      const selectedAgent = usersList.find(u => String(u.user_id) === String(addFormData.agent_id));
-      log('[QATrackerReport] Selected agent for calc:', selectedAgent);
-      const userTenure = selectedAgent?.user_tenure || selectedAgent?.tenure || 1;
-      log('[QATrackerReport] User tenure from agent:', userTenure);
-      if (task && userTenure) {
-        const perHourTarget = task.task_target || task.per_hour_target || task.target || task.label_value || 0;
-        const calculated = Number(perHourTarget) * Number(userTenure);
-        log('[QATrackerReport] Calculated base target:', calculated, 'per hour:', perHourTarget, 'tenure:', userTenure);
-        setAddFormData(prev => ({ ...prev, base_target: calculated.toFixed(2) }));
-      } else {
-        log('[QATrackerReport] Could not calculate - task:', !!task, 'user_tenure:', userTenure);
-      }
-    }
-    
+
     validateAddField(field, value);
   };
+
+  // Base Target = task_target × tenure (if tenure < 1 → use 1)
+  useEffect(() => {
+    if (!showAddModal) return;
+
+    const agent = usersList.find((u) => String(u.user_id) === String(addFormData.agent_id));
+    const project = addProjects.find((p) => String(p.project_id) === String(addFormData.project_id));
+    const task =
+      project?.tasks?.find((t) => String(t.task_id) === String(addFormData.task_id)) ||
+      addTasks.find((t) => String(t.task_id) === String(addFormData.task_id));
+
+    if (!agent || !task) {
+      setAddFormData((prev) => (prev.base_target === "" ? prev : { ...prev, base_target: "" }));
+      return;
+    }
+
+    let tenure = Number(agent.user_tenure ?? agent.tenure) || 1;
+    if (tenure < 1) tenure = 1;
+    const perHourTarget = Number(
+      task.task_target ?? task.per_hour_target ?? task.target ?? task.label_value ?? 0
+    ) || 0;
+    const calculated = (perHourTarget * tenure).toFixed(2);
+
+    setAddFormData((prev) =>
+      prev.base_target === calculated ? prev : { ...prev, base_target: calculated }
+    );
+  }, [
+    showAddModal,
+    addFormData.agent_id,
+    addFormData.project_id,
+    addFormData.task_id,
+    usersList,
+    addProjects,
+    addTasks,
+  ]);
+
 
   // Validate add form field
   const validateAddField = (field, value) => {
@@ -573,10 +779,10 @@ const QATrackerReport = () => {
       case 'tracker_datetime':
         if (!value) newErrors.tracker_datetime = 'Date & Time is required';
         else {
-          const selectedDate = new Date(value);
-          const now = new Date();
-          if (selectedDate > now) {
-            newErrors.tracker_datetime = 'Future date & time not allowed';
+          const selectedDay = String(value).slice(0, 10);
+          const today = todayISTISO() || getTodayDate();
+          if (selectedDay > today) {
+            newErrors.tracker_datetime = 'Future date not allowed';
           } else {
             delete newErrors.tracker_datetime;
           }
@@ -596,10 +802,8 @@ const QATrackerReport = () => {
         break;
       case 'production':
         if (!value) newErrors.production = 'Production is required';
-        else if (isNaN(value) || Number(value) <= 0) newErrors.production = 'Enter valid production';
-        else if (addFormData.base_target && Number(value) > (Number(addFormData.base_target) * 2) && String(addFormData.task_id) !== '42') {
-          newErrors.production = `Production cannot exceed ${(Number(addFormData.base_target) * 2).toFixed(2)} (double of base target)`;
-        }
+        // else if (isNaN(value) || Number(value) <= 0) newErrors.production = 'Enter valid production';
+        // 1-hour clock trackers: double (and above) production allowed for all projects/tasks.
         else delete newErrors.production;
         break;
       default:
@@ -631,6 +835,7 @@ const QATrackerReport = () => {
   // Handle add form submit
   const handleAddSubmit = async (e) => {
     e.preventDefault();
+    if (!canMutateTracker) return;
     
     setAddTouched({
       agent_id: true,
@@ -646,21 +851,20 @@ const QATrackerReport = () => {
     if (!addFormData.tracker_datetime) {
       errors.tracker_datetime = 'Date & Time is required';
     } else {
-      const selectedDate = new Date(addFormData.tracker_datetime);
-      const now = new Date();
-      if (selectedDate > now) {
-        errors.tracker_datetime = 'Future date & time not allowed';
+      const selectedDay = String(addFormData.tracker_datetime).slice(0, 10);
+      const today = todayISTISO() || getTodayDate();
+      if (selectedDay > today) {
+        errors.tracker_datetime = 'Future date not allowed';
       }
     }
     if (!addFormData.project_id) errors.project_id = 'Project is required';
     if (!addFormData.task_id) errors.task_id = 'Task is required';
     if (!addFormData.shift_type) errors.shift_type = 'Shift is required';
     if (!addFormData.production) errors.production = 'Production is required';
-    else if (isNaN(addFormData.production) || Number(addFormData.production) <= 0) {
-      errors.production = 'Enter valid production';
-    } else if (addFormData.base_target && Number(addFormData.production) > (Number(addFormData.base_target) * 2) && String(addFormData.task_id) !== '42') {
-      errors.production = `Production cannot exceed ${(Number(addFormData.base_target) * 2).toFixed(2)} (double of base target)`;
-    }
+    // else if (isNaN(addFormData.production) || Number(addFormData.production) <= 0) {
+    //   errors.production = 'Enter valid production';
+    // }
+    // No 2× base-target cap — double production allowed for all projects/tasks.
     
     setAddErrors(errors);
     
@@ -675,15 +879,26 @@ const QATrackerReport = () => {
       const dateTimeValue = addFormData.tracker_datetime;
       const formattedDateTime = dateTimeValue.replace('T', ' ') + ':00';
       
-      const formData = new FormData();
+      const formData = new FormData();  
+      formData.append('logged_in_user_id', user?.user_id);
       formData.append('user_id', Number(addFormData.agent_id));
       formData.append('date', formattedDateTime);
       formData.append('project_id', Number(addFormData.project_id));
       formData.append('task_id', Number(addFormData.task_id));
       formData.append('shift', addFormData.shift_type);
       formData.append('production', Number(addFormData.production));
-      formData.append('tenure_target', Number(addFormData.base_target));
-      
+      {
+        const agent = usersList.find((u) => String(u.user_id) === String(addFormData.agent_id));
+        const project = addProjects.find((p) => String(p.project_id) === String(addFormData.project_id));
+        const task =
+          project?.tasks?.find((t) => String(t.task_id) === String(addFormData.task_id)) ||
+          addTasks.find((t) => String(t.task_id) === String(addFormData.task_id));
+        const perHour =
+          Number(task?.task_target ?? task?.per_hour_target ?? task?.target ?? 0) || 0;
+        let tenure = Number(agent?.user_tenure ?? agent?.tenure) || 1;
+        if (tenure < 1) tenure = 1;
+        formData.append('tenure_target', perHour * tenure);
+      }      
       if (addFormData.tracker_note && addFormData.tracker_note.trim()) {
         formData.append('tracker_note', addFormData.tracker_note.trim());
       }
@@ -758,14 +973,11 @@ const QATrackerReport = () => {
       let formattedDateTime = '';
       if (tracker.date_time) {
         try {
-          const dateObj = new Date(tracker.date_time);
-          const year = dateObj.getUTCFullYear();
-          const month = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
-          const day = String(dateObj.getUTCDate()).padStart(2, '0');
-          const hours = String(dateObj.getUTCHours()).padStart(2, '0');
-          const minutes = String(dateObj.getUTCMinutes()).padStart(2, '0');
-          formattedDateTime = `${year}-${month}-${day}T${hours}:${minutes}`;
-          log('[QATrackerReport] Formatted date_time (UTC):', formattedDateTime, 'from:', tracker.date_time);
+          const parts = getISTParts(tracker.date_time);
+          if (parts) {
+            formattedDateTime = `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}T${String(parts.hours).padStart(2, '0')}:${String(parts.minutes).padStart(2, '0')}`;
+          }
+          log('[QATrackerReport] Formatted date_time (IST):', formattedDateTime, 'from:', tracker.date_time);
         } catch (err) {
           logError('[QATrackerReport] Error formatting date_time:', err);
         }
@@ -776,15 +988,15 @@ const QATrackerReport = () => {
         project_id: tracker.project_id || "",
         task_id: tracker.task_id || "",
         shift_type: normalizedShift,
-        production: tracker.production || "",
+        production: tracker.production != null ? String(tracker.production) : "",
         base_target: tracker.tenure_target || tracker.actual_target || "",
         tracker_note: tracker.tracker_note || tracker.notes || "",
         tracker_file: null,
+        newFile: null,
+        remove_file: false,
       });
 
-      if (tracker.tracker_file) {
-        setEditFilePreview(tracker.tracker_file);
-      }
+      setEditFilePreview(tracker.tracker_file || null);
 
       if (tracker.project_id && projectsData.length > 0) {
         const project = projectsData.find(p => String(p.project_id) === String(tracker.project_id));
@@ -822,11 +1034,20 @@ const QATrackerReport = () => {
     setSubmittingDelete(true);
     try {
       await api.post("/tracker/delete", { tracker_id: deletingTracker.tracker_id });
-      setTrackers(trackers.filter(t => t.tracker_id !== deletingTracker.tracker_id));
       toast.success("Tracker deleted successfully!");
       log('[QATrackerReport] Tracker deleted:', deletingTracker.tracker_id);
       setShowDeleteModal(false);
       setDeletingTracker(null);
+
+      const nextTotalRecords = Math.max((pagination.totalRecords || trackers.length) - 1, 0);
+      const nextTotalPages = Math.max(Math.ceil(nextTotalRecords / itemsPerPage), 1);
+      const nextPage = Math.min(currentPage, nextTotalPages);
+
+      if (nextPage !== currentPage) {
+        setCurrentPage(nextPage);
+      } else {
+        fetchData({ page: nextPage });
+      }
     } catch (error) {
       logError('[QATrackerReport] Delete error:', error);
       toast.error("Failed to delete tracker.");
@@ -884,15 +1105,13 @@ const QATrackerReport = () => {
     
     if (field === 'production') {
       const productionValue = Number(value);
-      const baseTarget = Number(editFormData.base_target);
       
       if (isNaN(productionValue)) {
         setEditProductionError('Please enter a valid number');
       } else if (productionValue < 0) {
         setEditProductionError('Production cannot be negative');
-      } else if (baseTarget && productionValue > (baseTarget * 2) && String(editFormData.task_id) !== '42') {
-        setEditProductionError(`Production cannot exceed ${(baseTarget * 2).toFixed(2)} (double of base target)`);
       } else {
+        // No 2× base-target cap — double production allowed for all projects/tasks.
         setEditProductionError('');
       }
     }
@@ -906,7 +1125,7 @@ const QATrackerReport = () => {
     const maxSize = 10 * 1024 * 1024;
     if (fileObj.size > maxSize) {
       setEditFileError("File size must not exceed 10MB");
-      setEditFormData(prev => ({ ...prev, tracker_file: null, newFile: null }));
+      setEditFormData(prev => ({ ...prev, tracker_file: null, newFile: null, remove_file: false }));
       setEditFilePreview(null);
       toast.error("File size exceeds 10MB limit", { duration: 4000 });
       e.target.value = null;
@@ -924,7 +1143,7 @@ const QATrackerReport = () => {
 
     if (!allowedTypes.includes(fileObj.type)) {
       setEditFileError("Invalid file type. Please upload Excel, PDF, Word, or CSV files.");
-      setEditFormData(prev => ({ ...prev, tracker_file: null, newFile: null }));
+      setEditFormData(prev => ({ ...prev, tracker_file: null, newFile: null, remove_file: false }));
       setEditFilePreview(null);
       toast.error("Invalid file type", { duration: 4000 });
       e.target.value = null;
@@ -932,18 +1151,45 @@ const QATrackerReport = () => {
     }
 
     setEditFileError("");
-    setEditFormData(prev => ({ ...prev, tracker_file: fileObj, newFile: fileObj }));
+    setEditFormData(prev => ({ ...prev, tracker_file: fileObj, newFile: fileObj, remove_file: false }));
     setEditFilePreview(fileObj.name);
     toast.success(`File selected: ${fileObj.name}`);
     log('[QATrackerReport] Edit file selected:', fileObj.name);
   };
 
+  const clearEditFileInput = () => {
+    const input = document.getElementById('edit-file-upload');
+    if (input) input.value = '';
+  };
+
+  const handleRemoveEditFile = (e) => {
+    e?.stopPropagation?.();
+    e?.preventDefault?.();
+    setEditFormData((prev) => ({
+      ...prev,
+      tracker_file: null,
+      newFile: null,
+      remove_file: true,
+    }));
+    setEditFilePreview(null);
+    setEditFileError("");
+    clearEditFileInput();
+    toast.success("File will be removed when you save");
+  };
+
   // Handle edit form submit
   const handleEditSubmit = async (e) => {
     e.preventDefault();
+    if (!canMutateTracker) return;
 
     if (!editFormData.tracker_datetime || !editFormData.project_id || !editFormData.task_id || !editFormData.production) {
       toast.error("Please fill all required fields");
+      return;
+    }
+    const editDay = String(editFormData.tracker_datetime).slice(0, 10);
+    const today = todayISTISO() || getTodayDate();
+    if (editDay > today) {
+      toast.error("Tracker cannot be added for a future date");
       return;
     }
 
@@ -961,6 +1207,7 @@ const QATrackerReport = () => {
 
     try {
       const formData = new FormData();
+      formData.append('logged_in_user_id', user?.user_id);
       formData.append('tracker_id', editingTracker.tracker_id);
       
       if (editFormData.tracker_datetime) {
@@ -976,13 +1223,21 @@ const QATrackerReport = () => {
       formData.append('production', Number(editFormData.production));
       formData.append('base_target', Number(editFormData.base_target));
 
-      if (editFormData.tracker_note && editFormData.tracker_note.trim()) {
-        formData.append('tracker_note', editFormData.tracker_note.trim());
-      }
+      // Always send note on update — empty string clears a previously saved note
+      formData.append(
+        'tracker_note',
+        editFormData.tracker_note != null ? String(editFormData.tracker_note).trim() : ''
+      );
 
       if (editFormData.newFile) {
         formData.append('tracker_file', editFormData.newFile);
         log('[QATrackerReport] Uploading new file:', editFormData.newFile.name);
+      } else if (
+        editFormData.remove_file ||
+        (!editFilePreview && editingTracker?.tracker_file)
+      ) {
+        formData.append('remove_file', '1');
+        log('[QATrackerReport] Clearing tracker file');
       }
 
       log('[QATrackerReport] Submitting tracker update with FormData');
@@ -1004,7 +1259,8 @@ const QATrackerReport = () => {
           base_target: "",
           tracker_note: "",
           tracker_file: null,
-          newFile: null
+          newFile: null,
+          remove_file: false,
         });
         setEditFilePreview(null);
         setEditFileError("");
@@ -1033,6 +1289,8 @@ const QATrackerReport = () => {
       base_target: "",
       tracker_note: "",
       tracker_file: null,
+      newFile: null,
+      remove_file: false,
     });
     setEditFilePreview(null);
     setEditFileBase64(null);
@@ -1071,7 +1329,7 @@ const QATrackerReport = () => {
   }, [trackers, apiTotals]);
 
   // Calculate monthly summary from filtered trackers
-  const monthlySummary = useMemo(() => {
+  const _monthlySummary = useMemo(() => {
     const monthlyData = {};
     
     trackers.forEach(tracker => {
@@ -1105,18 +1363,33 @@ const QATrackerReport = () => {
   }, [trackers]);
 
   // Export to Excel function
-  const handleExportToExcel = () => {
+  const handleExportToExcel = async () => {
     console.log('[QATrackerReport] Export function called');
     console.log('[QATrackerReport] Trackers length:', trackers.length);
     console.log('[QATrackerReport] Totals:', totals);
     
-    if (trackers.length === 0) {
+    if (pagination.totalRecords === 0) {
       toast.error("No data to export");
       return;
     }
 
     try {
-      const exportData = trackers.map((tracker) => {
+      const exportPayload = buildTrackerPayload({ includePagination: false });
+      const exportResponse = await api.post("/tracker/view", exportPayload);
+      const exportRows = Array.isArray(exportResponse.data?.data?.trackers) ? exportResponse.data.data.trackers : [];
+      const exportTotals = exportResponse.data?.data?.totals
+        ? {
+            production: Number(exportResponse.data.data.totals.total_production || 0),
+            billableHours: Number(exportResponse.data.data.totals.total_billable_hours || 0),
+          }
+        : totals;
+
+      if (exportRows.length === 0) {
+        toast.error("No data to export");
+        return;
+      }
+
+      const exportData = exportRows.map((tracker) => {
         const agentName = tracker.user_name || "-";
         const projectName = tracker.project_name || "-";
         const taskName = tracker.task_name || "-";
@@ -1145,6 +1418,9 @@ const QATrackerReport = () => {
           'Shift': shiftDisplay,
           'Per Hour Target': tracker.tenure_target || 0,
           'Production': tracker.production || 0,
+          'Worked Hours': formatWorkedHours(tracker.worked_hours, tracker.worked_minutes) === '—'
+            ? '-'
+            : formatWorkedHours(tracker.worked_hours, tracker.worked_minutes),
           'Billable Hours': tracker.billable_hours !== null && tracker.billable_hours !== undefined
             ? Number(tracker.billable_hours).toFixed(2)
             : "0.00",
@@ -1162,8 +1438,9 @@ const QATrackerReport = () => {
         'Task': 'TOTALS',
         'Shift': '',
         'Per Hour Target': '',
-        'Production': totals.production.toFixed(2),
-        'Billable Hours': totals.billableHours.toFixed(2),
+        'Production': Number(exportTotals.production || 0).toFixed(2),
+        'Worked Hours': '',
+        'Billable Hours': Number(exportTotals.billableHours || 0).toFixed(2),
         'Notes': '',
         'Has File': ''
       });
@@ -1202,7 +1479,7 @@ const QATrackerReport = () => {
             </div>
             <button
               onClick={handleExportToExcel}
-              disabled={loading || trackers.length === 0}
+              disabled={loading || pagination.totalRecords === 0}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-green-600 to-green-700 hover:from-green-700 hover:to-green-800 disabled:from-gray-400 disabled:to-gray-400 disabled:cursor-not-allowed text-white font-semibold text-sm shadow-md hover:shadow-lg transition-all duration-200"
               title="Export filtered data to CSV"
             >
@@ -1212,6 +1489,28 @@ const QATrackerReport = () => {
           </div>
         </div>
 
+        {/* Sub-tab Navigation */}
+        <SubTabsBar
+          bordered
+          equalWidth
+          activeTab={activeSubTab}
+          onChange={setActiveSubTab}
+          tabs={[
+            { id: 'tracker_report', label: 'Tracker Entries', icon: UsersIcon },
+            {
+              id: 'task_eod_report',
+              label: 'Task EOD Report',
+              icon: FileText,
+              hidden: !canAccessTaskEODReport,
+            },
+          ]}
+        />
+
+        {/* Sub-tab Content */}
+        {activeSubTab === 'task_eod_report' && canAccessTaskEODReport ? (
+          <TaskEODReport />
+        ) : (
+          <>
         {/* Filter Section */}
         <div className="bg-white rounded-2xl shadow-lg p-3 mb-6 border border-slate-200">
           <div className="flex flex-wrap items-end gap-3 mb-3">
@@ -1220,8 +1519,8 @@ const QATrackerReport = () => {
               <DateRangePicker
                 startDate={startDate}
                 endDate={endDate}
-                onStartDateChange={setStartDate}
-                onEndDateChange={setEndDate}
+                onStartDateChange={handleStartDateChange}
+                onEndDateChange={handleEndDateChange}
                 label=""
                 description={null}
                 showClearButton={false}
@@ -1240,7 +1539,7 @@ const QATrackerReport = () => {
               <MultiSelectWithCheckbox
                 icon={UsersIcon}
                 value={selectedAgents}
-                onChange={setSelectedAgents}
+                onChange={handleAgentsChange}
                 options={usersList.map(agent => ({ 
                   value: String(agent.user_id), 
                   label: agent.label 
@@ -1261,7 +1560,7 @@ const QATrackerReport = () => {
                 <SearchableSelect
                   icon={UsersIcon}
                   value={selectedTeams}
-                  onChange={setSelectedTeams}
+                  onChange={handleTeamChange}
                   options={teamsList.map(team => ({ 
                     value: String(team.team_id || team.value), 
                     label: team.label 
@@ -1282,7 +1581,7 @@ const QATrackerReport = () => {
               <SearchableSelect
                 icon={Briefcase}
                 value={selectedProject}
-                onChange={setSelectedProject}
+                onChange={handleProjectChange}
                 options={projectsList.map(project => ({ 
                   value: String(project.project_id), 
                   label: project.project_name 
@@ -1293,28 +1592,29 @@ const QATrackerReport = () => {
               />
             </div>
 
-            {/* Task Dropdown */}
+            {/* Task Multi-Select Dropdown */}
             <div style={{ width: '182px' }}>
               <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1">
                 <ListTodo className="w-3.5 h-3.5 text-blue-600" />
                 Task
               </label>
-              <SearchableSelect
+              <MultiSelectWithCheckbox
                 icon={ListTodo}
-                value={selectedTask}
-                onChange={setSelectedTask}
+                value={selectedTasks}
+                onChange={handleTaskChange}
                 options={filteredTasksList.map(task => ({ 
                   value: String(task.task_id), 
                   label: task.task_name 
                 }))}
-                placeholder="Select Task"
-                isClearable={true}
+                placeholder="Select Tasks"
+                showSelectAll={true}
+                maxDisplayCount={1}
                 disabled={loadingTasks}
               />
             </div>
 
-            {/* Add Tracker Button - Only visible to AM, PM, Admin, Super Admin (not QA) */}
-            {!isQAAgent && (
+            {/* Add Tracker Button - Only visible to AM, PM, Admin, Super Admin (not QA / Team Leader) */}
+            {canMutateTracker && (
               <div className="flex items-end">
                 <button
                   onClick={handleOpenAddModal}
@@ -1378,32 +1678,80 @@ const QATrackerReport = () => {
                   <col style={{ width: isQAAgent ? '10%' : '9%' }}/>
                   <col style={{ width: isQAAgent ? '10%' : '9%' }}/>
                   <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
-                  <col style={{ width: isQAAgent ? '9%' : '8%' }}/>
-                  <col style={{ width: isQAAgent ? '9%' : '8%' }}/>
-                  <col style={{ width: isQAAgent ? '16%' : '14%' }}/>
-                  <col style={{ width: isQAAgent ? '10%' : '8%' }}/>
                   <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
-                  {!isQAAgent && <col style={{ width: '13%' }}/>}
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  <col style={{ width: isQAAgent ? '14%' : '12%' }}/>
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  <col style={{ width: isQAAgent ? '8%' : '7%' }}/>
+                  {canMutateTracker && <col style={{ width: '12%' }}/>}
                 </colgroup>
                 <thead className="bg-gradient-to-r from-blue-600 to-blue-700 sticky top-0 z-10">
                   <tr>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Date/Time</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">{canViewTeamFilter ? 'Agent / Team' : 'Agent'}</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Project</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Task</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Per Hour Target</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Production</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Billable Hours</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Notes</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">File</th>
-                    <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-left">Shift</th>
-                    {!isQAAgent && <th className="px-5 py-4 font-bold text-white text-xs uppercase tracking-wider text-center">Actions</th>}
+                    {[
+                      { key: "date_time", label: "Date/Time" },
+                      { key: "agent", label: canViewTeamFilter ? "Agent / Team" : "Agent" },
+                      { key: "project", label: "Project" },
+                      { key: "task", label: "Task" },
+                      { key: "tenure_target", label: "Per Hour Target" },
+                      { key: "production", label: "Production" },
+                      { key: "worked_hours", label: "Worked Hours" },
+                      { key: "billable_hours", label: "Billable Hours" },
+                      { key: "notes", label: "Notes" },
+                    ].map((column) => {
+                      const active = sortBy === column.key;
+                      return (
+                        <th
+                          key={column.key}
+                          className="px-4 py-4 font-semibold text-white text-sm text-left"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSort(column.key)}
+                            className="inline-flex items-center gap-1.5 text-left leading-snug hover:text-blue-100 transition-colors"
+                            title={`Sort ${column.label} ${active && sortDir === "asc" ? "descending" : "ascending"}`}
+                          >
+                            <span>{column.label}</span>
+                            {active ? (
+                              sortDir === "asc" ? (
+                                <ChevronUp className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 shrink-0" />
+                              )
+                            ) : (
+                              <ChevronsUpDown className="w-4 h-4 shrink-0 opacity-60" />
+                            )}
+                          </button>
+                        </th>
+                      );
+                    })}
+                    <th className="px-4 py-4 font-semibold text-white text-sm text-center">File</th>
+                    <th className="px-4 py-4 font-semibold text-white text-sm text-left">
+                      <button
+                        type="button"
+                        onClick={() => handleSort("shift")}
+                        className="inline-flex items-center gap-1.5 text-left leading-snug hover:text-blue-100 transition-colors"
+                        title={`Sort Shift ${sortBy === "shift" && sortDir === "asc" ? "descending" : "ascending"}`}
+                      >
+                        <span>Shift</span>
+                        {sortBy === "shift" ? (
+                          sortDir === "asc" ? (
+                            <ChevronUp className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 shrink-0" />
+                          )
+                        ) : (
+                          <ChevronsUpDown className="w-4 h-4 shrink-0 opacity-60" />
+                        )}
+                      </button>
+                    </th>
+                    {canMutateTracker && <th className="px-4 py-4 font-semibold text-white text-sm text-center">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {loading ? (
                     <tr>
-                      <td colSpan={isQAAgent ? "10" : "11"} className="px-5 py-16 text-center">
+                      <td colSpan={canMutateTracker ? "12" : "11"} className="px-5 py-16 text-center">
                         <div className="flex flex-col items-center justify-center gap-4">
                           <RefreshCw className="w-10 h-10 text-blue-600 animate-spin" />
                           <p className="text-slate-600 font-medium text-base">Loading tracker data...</p>
@@ -1412,7 +1760,7 @@ const QATrackerReport = () => {
                     </tr>
                   ) : trackers.length === 0 ? (
                     <tr>
-                      <td colSpan={isQAAgent ? "10" : "11"} className="px-5 py-16 text-center">
+                      <td colSpan={canMutateTracker ? "12" : "11"} className="px-5 py-16 text-center">
                         <div className="flex flex-col items-center justify-center gap-4">
                           <svg className="w-16 h-16 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -1471,6 +1819,9 @@ const QATrackerReport = () => {
                         </td>
                         <td className="px-5 py-3 align-middle font-bold text-green-700 whitespace-nowrap">
                           {formatDecimal(tracker.production)}
+                        </td>
+                        <td className="px-5 py-3 align-middle font-semibold text-slate-800 whitespace-nowrap">
+                          {formatWorkedHours(tracker.worked_hours, tracker.worked_minutes)}
                         </td>
                         <td className="px-5 py-3 align-middle font-bold text-purple-700 whitespace-nowrap">
                           {formatDecimal(tracker.billable_hours)}
@@ -1544,7 +1895,7 @@ const QATrackerReport = () => {
                             {(tracker.shift || tracker.shift_type || '').toLowerCase() === 'day' || (tracker.shift || tracker.shift_type) === 'day_shift' ? 'Day' : (tracker.shift || tracker.shift_type || '').toLowerCase() === 'night' || (tracker.shift || tracker.shift_type) === 'night_shift' ? 'Night' : '—'}
                           </span>
                         </td>
-                        {!isQAAgent && (
+                        {canMutateTracker && (
                           <td className="px-5 py-3 align-middle">
                             <div className="flex items-center justify-center gap-2">
                               <button
@@ -1569,6 +1920,91 @@ const QATrackerReport = () => {
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+          <div className="border-t-2 border-slate-200 bg-gradient-to-r from-slate-50 via-blue-50 to-slate-50 px-6 py-5">
+            <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+              <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:gap-4">
+                <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-white px-4 py-2.5 shadow-sm">
+                  <span className="text-sm font-semibold text-slate-700 whitespace-nowrap">Show</span>
+                  <select
+                    value={itemsPerPage}
+                    onChange={(e) => handleItemsPerPageChange(e.target.value)}
+                    className="rounded-lg border border-blue-300 bg-gradient-to-r from-blue-50 to-indigo-50 px-3 py-1.5 text-sm font-bold text-blue-700 outline-none transition-all hover:from-blue-100 hover:to-indigo-100 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((size) => (
+                      <option key={size} value={size}>{size}</option>
+                    ))}
+                  </select>
+                  <span className="text-sm font-semibold text-slate-700 whitespace-nowrap">entries</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="rounded-full bg-white px-3 py-1.5 font-semibold text-slate-700 shadow-sm border border-slate-200">
+                    Showing {pageStartRecord}-{pageEndRecord}
+                  </span>
+                  <span className="rounded-full bg-white px-3 py-1.5 font-semibold text-slate-700 shadow-sm border border-slate-200">
+                    {pagination.totalRecords} total records
+                  </span>
+                  <span className="rounded-full bg-blue-600 px-3 py-1.5 font-semibold text-white shadow-sm">
+                    Page {pagination.currentPage} of {pagination.totalPages}
+                  </span>
+                </div>
+              </div>
+
+              {pagination.totalPages > 1 && (
+                <Pagination className="w-full justify-start xl:w-auto xl:justify-end">
+                  <PaginationContent className="flex-wrap justify-start gap-2 xl:justify-end">
+                    <PaginationItem>
+                      <PaginationLink
+                        onClick={() => handlePageChange(currentPage - 1)}
+                        size="default"
+                        className={`h-10 rounded-lg px-4 font-semibold transition-all ${
+                          pagination.hasPrevious
+                            ? 'border-slate-300 bg-white text-slate-700 shadow-sm hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700'
+                            : 'pointer-events-none border-slate-200 bg-slate-100 text-slate-400 opacity-60'
+                        }`}
+                      >
+                        Previous
+                      </PaginationLink>
+                    </PaginationItem>
+
+                    {pageNumbers.map((pageNumber) => (
+                      <PaginationItem key={pageNumber}>
+                        {String(pageNumber).startsWith('ellipsis') ? (
+                          <PaginationEllipsis className="text-slate-500" />
+                        ) : (
+                          <PaginationLink
+                            onClick={() => handlePageChange(pageNumber)}
+                            isActive={currentPage === pageNumber}
+                            className={`h-10 min-w-[40px] rounded-lg font-bold transition-all ${
+                              currentPage === pageNumber
+                                ? 'border-blue-400 bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md'
+                                : 'border-slate-300 bg-white text-slate-700 shadow-sm hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700'
+                            }`}
+                          >
+                            {pageNumber}
+                          </PaginationLink>
+                        )}
+                      </PaginationItem>
+                    ))}
+
+                    <PaginationItem>
+                      <PaginationLink
+                        onClick={() => handlePageChange(currentPage + 1)}
+                        size="default"
+                        className={`h-10 rounded-lg px-4 font-semibold transition-all ${
+                          pagination.hasNext
+                            ? 'border-slate-300 bg-white text-slate-700 shadow-sm hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700'
+                            : 'pointer-events-none border-slate-200 bg-slate-100 text-slate-400 opacity-60'
+                        }`}
+                      >
+                        Next
+                      </PaginationLink>
+                    </PaginationItem>
+                  </PaginationContent>
+                </Pagination>
+              )}
             </div>
           </div>
         </div>
@@ -2027,22 +2463,37 @@ const QATrackerReport = () => {
                           Project Files
                         </label>
                         
-                        {editFilePreview && !editFormData.tracker_file && (
-                          <div className="mb-2 p-2 bg-blue-50 border border-blue-200 rounded-lg flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600">
+                        {(editFilePreview || editFormData.remove_file) && !editFormData.tracker_file && (
+                          <div className="mb-2 p-2 bg-blue-50 border border-blue-200 rounded-lg flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-600 shrink-0">
                                 <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path>
                               </svg>
-                              <span className="text-xs font-medium text-blue-700">Existing file</span>
+                              <span className="text-xs font-medium text-blue-700 truncate">
+                                {editFormData.remove_file ? 'File will be removed on save' : 'Existing file'}
+                              </span>
                             </div>
-                            <a
-                              href={editFilePreview}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-800 text-xs font-semibold"
-                            >
-                              View
-                            </a>
+                            <div className="flex items-center gap-3 shrink-0">
+                              {editFilePreview && !editFormData.remove_file && (
+                                <a
+                                  href={editFilePreview}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-blue-600 hover:text-blue-800 text-xs font-semibold"
+                                >
+                                  View
+                                </a>
+                              )}
+                              {!editFormData.remove_file && (
+                                <button
+                                  type="button"
+                                  onClick={handleRemoveEditFile}
+                                  className="text-red-600 hover:text-red-800 text-xs font-semibold"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )}
 
@@ -2073,6 +2524,15 @@ const QATrackerReport = () => {
                                 )}
                               </p>
                               <p className="text-xs text-slate-500 mt-1">Max: 10MB</p>
+                              {editFormData.tracker_file && (
+                                <button
+                                  type="button"
+                                  onClick={handleRemoveEditFile}
+                                  className="mt-1 text-xs font-semibold text-red-600 hover:text-red-800"
+                                >
+                                  Remove selected file
+                                </button>
+                              )}
                             </div>
                           </div>
                           <input
@@ -2662,8 +3122,10 @@ const QATrackerReport = () => {
             </div>
           </div>
         )}
-      </div>
+      </>
+      )}
     </div>
+  </div>
   );
 };
 
